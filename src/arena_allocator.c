@@ -47,6 +47,11 @@ struct Arena {
 
     u64 pos;
     u64 cmt_pos;
+#ifdef TRACE
+    u64 push_count, bytes_pushed, bytes_popped, pad_bytes, zeroed_bytes;
+    u64 peak_pos, peak_cmt, commit_calls, decommit_calls;
+    u64 clear_count;
+#endif
 };
 
 static u32 get_page_size()
@@ -90,16 +95,38 @@ Arena *kevue_arena_create(u64 reserve_size, u64 commit_size)
     if (!memory_commit(arena, commit_size)) {
         return NULL;
     }
-
     arena->res_size = reserve_size;
     arena->cmt_chunk_size = commit_size;
     arena->pos = KEVUE_ARENA_HEADER_SIZE;
     arena->cmt_pos = commit_size;
+#ifdef TRACE
+    arena->commit_calls += 1;
+    arena->peak_cmt = arena->cmt_pos;
+    arena->peak_pos = arena->pos;
+#endif
     return arena;
 }
 
 void kevue_arena_destroy(Arena *arena)
 {
+#ifdef TRACE
+    print_trace(generate_timestamp());
+    print_expr_val("%p", arena);
+    print_expr_val("%zu", arena->res_size);
+    print_expr_val("%zu", arena->cmt_chunk_size);
+    print_expr_val("%zu", arena->pos);
+    print_expr_val("%zu", arena->cmt_pos);
+    print_expr_val("%zu", arena->push_count);
+    print_expr_val("%zu", arena->bytes_pushed);
+    print_expr_val("%zu", arena->bytes_popped);
+    print_expr_val("%zu", arena->zeroed_bytes);
+    print_expr_val("%zu", arena->pad_bytes);
+    print_expr_val("%zu", arena->peak_pos);
+    print_expr_val("%zu", arena->peak_cmt);
+    print_expr_val("%zu", arena->commit_calls);
+    print_expr_val("%zu", arena->decommit_calls);
+    print_expr_val("%zu", arena->clear_count);
+#endif
     memory_free(arena, arena->res_size);
 }
 
@@ -117,7 +144,9 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
     if (next_pos > arena->res_size) {
         return NULL;
     }
-
+#ifdef TRACE
+    arena->pad_bytes += prev_pos - arena->pos;
+#endif
     u64 size_to_zero = 0;
     if (!non_zero && prev_pos < arena->cmt_pos) {
         // zero memory in between prev_pos and next_pos, consider future zero paging by OS
@@ -135,6 +164,10 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
             return NULL;
         }
         arena->cmt_pos = new_cmt_pos_clamped;
+#ifdef TRACE
+        arena->commit_calls += 1;
+        arena->peak_cmt = max(arena->cmt_pos, arena->peak_cmt);
+#endif
     }
     void *out = NULL;
     if (arena->cmt_pos >= next_pos) {
@@ -143,6 +176,12 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
         if (size_to_zero > 0) {
             memset(out, 0, size_to_zero);
         }
+#ifdef TRACE
+        arena->bytes_pushed += size;
+        arena->zeroed_bytes += size_to_zero;
+        arena->push_count += 1;
+        arena->peak_pos = max(arena->pos, arena->peak_pos);
+#endif
     }
     return out;
 }
@@ -151,6 +190,9 @@ void kevue_arena_pop(Arena *arena, u64 size)
 {
     size = min(size, arena->pos - KEVUE_ARENA_HEADER_SIZE);
     arena->pos -= size;
+#ifdef TRACE
+    arena->bytes_popped += size;
+#endif
 }
 
 void kevue_arena_pop_to(Arena *arena, u64 pos)
@@ -161,6 +203,9 @@ void kevue_arena_pop_to(Arena *arena, u64 pos)
 
 void kevue_arena_clear(Arena *arena)
 {
+#ifdef TRACE
+    arena->clear_count += 1;
+#endif
     kevue_arena_pop_to(arena, KEVUE_ARENA_HEADER_SIZE);
 }
 
@@ -214,6 +259,9 @@ void kevue_arena_shrink(Arena *arena)
     if (!memory_decommit(new_ptr, cmt_size)) {
         return;
     }
+#ifdef TRACE
+    arena->decommit_calls += 1;
+#endif
     arena->cmt_pos = new_cmt_pos_clamped;
 }
 

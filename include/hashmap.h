@@ -23,6 +23,7 @@
 
 #include <allocator.h>
 #include <buffer.h>
+#include <kevue_types.h>
 
 /**
  * @typedef HashMap
@@ -126,6 +127,43 @@ typedef struct HashMapOps {
     bool (*kevue_hm_items)(HashMap *hm, Buffer *buf);
 
     /**
+     * Retrieves n stored items.
+     *
+     * Serializes up to @p n key-value pairs in the hashmap into @p buf.
+     *
+     * @param hm   Hashmap instance.
+     * @param buf  Buffer to receive serialized items.
+     * @param n    The number of items.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_items_n)(HashMap *hm, Buffer *buf, u64 n);
+
+    /**
+     * Retrieves @p limit stored items starting from @p offset.
+     *
+     * The @p offset is implementation defined (it may be index of underlying array, linked list node number, etc).
+     * @p limit equal to 0 is implementation defined (it may return all items after offset or some maximum number).
+     * If both @p limit and @p offset equal to 0 behaves like kevue_hm_items()
+     *
+     * @param hm     Hashmap instance.
+     * @param buf    Buffer to receive serialized items.
+     * @param offset The offset to start from.
+     * @param limit  The maximum number of items.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_items_offset)(HashMap *hm, Buffer *buf, u64 offset, u64 limit);
+
+    /**
      * Retrieves all keys.
      *
      * Serializes all keys in the hashmap into @p buf.
@@ -142,6 +180,43 @@ typedef struct HashMapOps {
     bool (*kevue_hm_keys)(HashMap *hm, Buffer *buf);
 
     /**
+     * Retrieves n stored keys.
+     *
+     * Serializes up to @p n key-value pairs in the hashmap into @p buf.
+     *
+     * @param hm   Hashmap instance.
+     * @param buf  Buffer to receive serialized keys.
+     * @param n    The number of keys.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_keys_n)(HashMap *hm, Buffer *buf, u64 n);
+
+    /**
+     * Retrieves @p limit stored keys starting from @p offset.
+     *
+     * The @p offset is implementation defined (it may be index of underlying array, linked list node number, etc).
+     * @p limit equal to 0 is implementation defined (it may return all keys after offset or some maximum number).
+     * If both @p limit and @p offset equal to 0 behaves like kevue_hm_keys()
+     *
+     * @param hm     Hashmap instance.
+     * @param buf    Buffer to receive serialized keys.
+     * @param offset The offset to start from.
+     * @param limit  The maximum number of keys.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_keys_offset)(HashMap *hm, Buffer *buf, u64 offset, u64 limit);
+
+    /**
      * Retrieves all values.
      *
      * Serializes all values in the hashmap into @p buf.
@@ -156,6 +231,43 @@ typedef struct HashMapOps {
      * @note This operation is O(n) in the number of entries.
      */
     bool (*kevue_hm_values)(HashMap *hm, Buffer *buf);
+
+    /**
+     * Retrieves n stored values.
+     *
+     * Serializes up to @p n key-value pairs in the hashmap into @p buf.
+     *
+     * @param hm   Hashmap instance.
+     * @param buf  Buffer to receive serialized values.
+     * @param n    The number of values.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_values_n)(HashMap *hm, Buffer *buf, u64 n);
+
+    /**
+     * Retrieves @p limit stored values starting from @p offset.
+     *
+     * The @p offset is implementation defined (it may be index of underlying array, linked list node number, etc).
+     * @p limit equal to 0 is implementation defined (it may return all values after offset or some maximum number).
+     * If both @p limit and @p offset equal to 0 behaves like kevue_hm_values()
+     *
+     * @param hm     Hashmap instance.
+     * @param buf    Buffer to receive serialized values.
+     * @param offset The offset to start from.
+     * @param limit  The maximum number of values.
+     *
+     * @return true on success, false on failure.
+     *
+     * @note The existing contents of @p buf may be overwritten or partially
+     * replaced depending on the implementation.
+     * @note This operation is O(n) in the number of entries.
+     */
+    bool (*kevue_hm_values_offset)(HashMap *hm, Buffer *buf, u64 offset, u64 limit);
 } HashMapOps;
 
 typedef HashMap *(*kevue_hm_create)(KevueAllocator *);
@@ -343,6 +455,38 @@ struct HashMap {
     (hmts)->hm->ops->kevue_hm_items((hmts)->hm, (buf))
 
 /**
+ * @def kevue_hmts_items_n
+ * @brief Retrieves n stored items from a type-safe hashmap.
+ *
+ * Serializes up to @p n key-value pairs from the underlying hashmap
+ * into the provided buffer.
+ *
+ * @param hmts  Pointer to a HashMapTS instance.
+ * @param buf   Buffer to receive serialized items.
+ * @param n     The number of items.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_items_n(hmts, buf, n) \
+    (hmts)->hm->ops->kevue_hm_items_n((hmts)->hm, (buf), (n))
+
+/**
+ * @def kevue_hmts_items_offset
+ * @brief Retrieves n stored items from a type-safe hashmap.
+ *
+ * Retrieves @p limit stored items starting from @p offset.
+ *
+ * @param hmts   Pointer to a HashMapTS instance.
+ * @param buf    Buffer to receive serialized items.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of items.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_items_offset(hmts, buf, offset, limit) \
+    (hmts)->hm->ops->kevue_hm_items_offset((hmts)->hm, (buf), (offset), (limit))
+
+/**
  * @def kevue_hmts_keys
  * @brief Retrieves all keys from a type-safe hashmap.
  *
@@ -358,6 +502,38 @@ struct HashMap {
     (hmts)->hm->ops->kevue_hm_keys((hmts)->hm, (buf))
 
 /**
+ * @def kevue_hmts_keys_n
+ * @brief Retrieves n stored keys from a type-safe hashmap.
+ *
+ * Serializes up to @p n key-value pairs from the underlying hashmap
+ * into the provided buffer.
+ *
+ * @param hmts  Pointer to a HashMapTS instance.
+ * @param buf   Buffer to receive serialized keys.
+ * @param n     The number of keys.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_keys_n(hmts, buf, n) \
+    (hmts)->hm->ops->kevue_hm_keys_n((hmts)->hm, (buf), (n))
+
+/**
+ * @def kevue_hmts_keys_offset
+ * @brief Retrieves n stored keys from a type-safe hashmap.
+ *
+ * Retrieves @p limit stored keys starting from @p offset.
+ *
+ * @param hmts   Pointer to a HashMapTS instance.
+ * @param buf    Buffer to receive serialized keys.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of keys.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_keys_offset(hmts, buf, offset, limit) \
+    (hmts)->hm->ops->kevue_hm_keys_offset((hmts)->hm, (buf), (offset), (limit))
+
+/**
  * @def kevue_hmts_values
  * @brief Retrieves all values from a type-safe hashmap.
  *
@@ -371,3 +547,35 @@ struct HashMap {
  */
 #define kevue_hmts_values(hmts, buf) \
     (hmts)->hm->ops->kevue_hm_values((hmts)->hm, (buf))
+
+/**
+ * @def kevue_hmts_values_n
+ * @brief Retrieves n stored values from a type-safe hashmap.
+ *
+ * Serializes up to @p n key-value pairs from the underlying hashmap
+ * into the provided buffer.
+ *
+ * @param hmts  Pointer to a HashMapTS instance.
+ * @param buf   Buffer to receive serialized values.
+ * @param n     The number of values.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_values_n(hmts, buf, n) \
+    (hmts)->hm->ops->kevue_hm_values_n((hmts)->hm, (buf), (n))
+
+/**
+ * @def kevue_hmts_values_offset
+ * @brief Retrieves n stored values from a type-safe hashmap.
+ *
+ * Retrieves @p limit stored values starting from @p offset.
+ *
+ * @param hmts   Pointer to a HashMapTS instance.
+ * @param buf    Buffer to receive serialized values.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of values.
+ *
+ * @return true on success, false on failure.
+ */
+#define kevue_hmts_values_offset(hmts, buf, offset, limit) \
+    (hmts)->hm->ops->kevue_hm_values_offset((hmts)->hm, (buf), (offset), (limit))

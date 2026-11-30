@@ -22,6 +22,7 @@
 #include "tests_common.h"
 #include <dyna.h>
 #include <kevue_string.h>
+#include <stddef.h>
 
 KevueAllocator *ma;
 
@@ -93,7 +94,6 @@ void test_string_copy(void)
 
 void test_string_copy_empty(void)
 {
-    char  *s = "Hello, World";
     String str1 = { 0 };
     String str2 = kevue_string_copy(ma, str1);
     assert(kevue_string_is_empty(str1));
@@ -202,7 +202,7 @@ void test_string_to_lower(void)
         "https://example.com/path?query=1",
         "int main(void) { return 0; }",
     };
-    for (int i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
+    for (size_t i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
         String actual_str = kevue_string_create(ma, actual[i]);
         String actual_str_lower = kevue_string_to_lower(ma, actual_str);
         String expected_str = kevue_string_create(ma, expected[i]);
@@ -321,7 +321,7 @@ void test_string_to_upper(void)
         "HTTPS://EXAMPLE.COM/PATH?QUERY=1",
         "INT MAIN(VOID) { RETURN 0; }",
     };
-    for (int i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
+    for (size_t i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
         String actual_str = kevue_string_create(ma, actual[i]);
         String actual_str_upper = kevue_string_to_upper(ma, actual_str);
         String expected_str = kevue_string_create(ma, expected[i]);
@@ -444,7 +444,7 @@ void test_string_to_title(void)
         "Int Main(void) { Return 0; }",
     };
 
-    for (int i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
+    for (size_t i = 0; i < sizeof(actual) / sizeof(actual[0]); i++) {
         String actual_str = kevue_string_create(ma, actual[i]);
         String actual_str_title = kevue_string_to_title(ma, actual_str);
         String expected_str = kevue_string_create(ma, expected[i]);
@@ -481,8 +481,8 @@ void test_string_join(void)
     assert(memcmp(str.data, "Hello", str.len) == 0);
     kevue_string_destroy(ma, &str);
     kevue_string_destroy(ma, &s1);
-    for (i64 i = strs.len - 1; i >= 0; i--) {
-        kevue_dyna_remove(&strs, i);
+    for (i64 i = (i64)strs.len - 1; i >= 0; i--) {
+        kevue_dyna_remove(&strs, (u64)i);
     }
 
     // concat empty elems
@@ -492,8 +492,8 @@ void test_string_join(void)
     str = kevue_string_join(ma, strs, comma);
     assert(memcmp(str.data, ",", str.len) == 0);
     kevue_string_destroy(ma, &str);
-    for (i64 i = strs.len - 1; i >= 0; i--) {
-        kevue_dyna_remove(&strs, i);
+    for (i64 i = (i64)strs.len - 1; i >= 0; i--) {
+        kevue_dyna_remove(&strs, (u64)i);
     }
 
     // keep separator for empty parts
@@ -506,8 +506,8 @@ void test_string_join(void)
     assert(memcmp(str.data, ",Hello,", str.len) == 0);
     kevue_string_destroy(ma, &str);
     kevue_string_destroy(ma, &s4);
-    for (i64 i = strs.len - 1; i >= 0; i--) {
-        kevue_dyna_remove(&strs, i);
+    for (i64 i = (i64)strs.len - 1; i >= 0; i--) {
+        kevue_dyna_remove(&strs, (u64)i);
     }
     // normal concat
     String s5 = kevue_string_create(ma, "Hello");
@@ -519,8 +519,8 @@ void test_string_join(void)
     kevue_string_destroy(ma, &str);
     kevue_string_destroy(ma, &s5);
     kevue_string_destroy(ma, &s6);
-    for (i64 i = strs.len - 1; i >= 0; i--) {
-        kevue_dyna_remove(&strs, i);
+    for (i64 i = (i64)strs.len - 1; i >= 0; i--) {
+        kevue_dyna_remove(&strs, (u64)i);
     }
     kevue_dyna_deinit(ma, &strs);
     printf("%s PASSED\n", __func__);
@@ -655,7 +655,7 @@ void test_string_view_compare(void)
         true,
         false,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_compare(sv1, sv2) == expected[j]);
@@ -788,7 +788,7 @@ void test_string_view_compare_icase(void)
         true,
         false,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_compare_icase(sv1, sv2) == expected[j]);
@@ -863,7 +863,7 @@ void test_string_view_has_suffix(void)
         true,
         false,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_has_suffix(sv1, sv2) == expected[j]);
@@ -938,7 +938,7 @@ void test_string_view_has_prefix(void)
         false,
         true,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_has_prefix(sv1, sv2) == expected[j]);
@@ -1010,7 +1010,7 @@ void test_string_view_trim_suffix(void)
         "\xff",
         "a",
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         StringView sv_actual = kevue_string_view_trim_suffix(sv1, sv2);
@@ -1081,7 +1081,7 @@ void test_string_view_trim_prefix(void)
         "\xff",
         "b",
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         StringView sv_actual = kevue_string_view_trim_prefix(sv1, sv2);
@@ -1164,7 +1164,7 @@ void test_string_view_index(void)
         0,
         1,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_index(sv1, sv2) == expected[j]);
@@ -1289,7 +1289,7 @@ void test_string_view_index_from_offset(void)
         -1,
     };
 
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_index_from_offset(sv1, input_indexes[j], sv2) == expected[j]);
@@ -1370,7 +1370,7 @@ void test_string_view_last_index(void)
         4,
         3,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_last_index(sv1, sv2) == expected[j]);
@@ -1463,7 +1463,7 @@ void test_string_view_count(void)
         3,
         5,
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         assert(kevue_string_view_count(sv1, sv2) == expected[j]);
@@ -1510,7 +1510,7 @@ void test_string_view_trim_space(void)
         "\x01 a \x01",
         "\x7f",
     };
-    for (int i = 0; i < sizeof(input) / sizeof(input[0]); i++) {
+    for (size_t i = 0; i < sizeof(input) / sizeof(input[0]); i++) {
         StringView sv = kevue_string_view_from_cstring(input[i]);
         StringView sv_actual = kevue_string_view_trim_space(sv);
         StringView sv_expected = kevue_string_view_from_cstring(expected[i]);
@@ -1622,7 +1622,7 @@ void test_string_view_trim_cutset(void)
         "a",
         "\xfa",
     };
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView sv1 = kevue_string_view_from_cstring(input[i]);
         StringView sv2 = kevue_string_view_from_cstring(input[i + 1]);
         StringView sv_actual_trim_left = kevue_string_view_trim_left(sv1, sv2);
@@ -1685,7 +1685,7 @@ void test_string_view_split(void)
         "l",
     };
 
-    const int expected_lens[] = {
+    const u64 expected_lens[] = {
         0,
         1,
         1,
@@ -1760,7 +1760,7 @@ void test_string_view_split(void)
         "o",
     };
     int offset = 0;
-    for (int i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
+    for (size_t i = 0, j = 0; i + 1 < sizeof(input) / sizeof(input[0]); i += 2, j++) {
         StringView     sv1 = kevue_string_view_from_cstring(input[i]);
         StringView     sv2 = kevue_string_view_from_cstring(input[i + 1]);
         StringViewList svs = kevue_string_view_split(ma, sv1, sv2);

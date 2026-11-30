@@ -177,14 +177,35 @@ KevueErr kevue_request_deserialize(KevueRequest *req, Buffer *buf)
     }
 
     if (req->key_len > 0) {
+        if ((req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) && req->key_len != sizeof(u64)) {
+            return KEVUE_ERR_LEN_INVALID;
+        }
         // parse key
         if (buf->offset + req->key_len > req->total_len || buf->offset + req->key_len > buf->size) return KEVUE_ERR_LEN_INVALID;
-        req->key = buf->ptr + buf->offset;
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            memcpy(&req->key.num, buf->ptr + buf->offset, req->key_len);
+            req->key.num = be64toh(req->key.num);
+        } else {
+            req->key.ptr = buf->ptr + buf->offset;
+        }
         buf->offset += req->key_len;
-
         req->val_len = 0;
-        req->val = NULL;
-        if (req->cmd == SET) {
+        req->val.ptr = NULL;
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            // check if val_len omitted
+            if (buf->offset == req->total_len) return KEVUE_ERR_OK;
+            // parse value length
+            if (buf->offset + sizeof(req->val_len) > req->total_len || buf->offset + sizeof(req->val_len) > buf->size) return KEVUE_ERR_LEN_INVALID;
+            memcpy(&req->val_len, buf->ptr + buf->offset, sizeof(req->val_len));
+            req->val_len = be16toh(req->val_len);
+            buf->offset += sizeof(req->val_len);
+            if (req->val_len != sizeof(u64)) return KEVUE_ERR_LEN_INVALID;
+            // parse value
+            if (buf->offset + req->val_len > req->total_len || buf->offset + req->val_len > buf->size) return KEVUE_ERR_LEN_INVALID;
+            memcpy(&req->val.num, buf->ptr + buf->offset, req->val_len);
+            req->val.num = be64toh(req->val.num);
+            buf->offset += req->val_len;
+        } else if (req->cmd == SET) {
             // parse value length
             if (buf->offset + sizeof(req->val_len) > req->total_len || buf->offset + sizeof(req->val_len) > buf->size) return KEVUE_ERR_LEN_INVALID;
             memcpy(&req->val_len, buf->ptr + buf->offset, sizeof(req->val_len));
@@ -193,7 +214,7 @@ KevueErr kevue_request_deserialize(KevueRequest *req, Buffer *buf)
 
             // parse value
             if (buf->offset + req->val_len > req->total_len || buf->offset + req->val_len > buf->size) return KEVUE_ERR_LEN_INVALID;
-            req->val = buf->ptr + buf->offset;
+            req->val.ptr = buf->ptr + buf->offset;
             buf->offset += req->val_len;
         }
     }
@@ -207,10 +228,16 @@ KevueErr kevue_request_serialize(KevueRequest *req, Buffer *buf)
     if (req->cmd_len != kevue_command_length[req->cmd]) return KEVUE_ERR_LEN_INVALID;
     if (req->key_len == 0 && kevue__command_should_contain_request_payload(req->cmd)) return KEVUE_ERR_PAYLOAD_INVALID;
     req->total_len = KEVUE_MAGIC_BYTE_SIZE + sizeof(req->total_len) + sizeof(req->cmd_len) + req->cmd_len * sizeof(char);
-    req->total_len += (u32)sizeof(req->key_len) + req->key_len * (u32)sizeof(*req->key);
-    if (req->cmd == SET) {
+    req->total_len += (u32)sizeof(req->key_len) + req->key_len * (u32)sizeof(*req->key.ptr);
+    if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+        if (req->val_len > 0) {
+            if (req->val_len != sizeof(u64)) return KEVUE_ERR_LEN_INVALID;
+            req->total_len += (u32)sizeof(req->val_len) + req->val_len * (u32)sizeof(*req->val.ptr);
+        }
+        // omit val_len if it is equal to 0
+    } else if (req->cmd == SET) {
         if (req->val_len == 0) return KEVUE_ERR_LEN_INVALID;
-        req->total_len += (u32)sizeof(req->val_len) + req->val_len * (u32)sizeof(*req->val);
+        req->total_len += (u32)sizeof(req->val_len) + req->val_len * (u32)sizeof(*req->val.ptr);
     }
     kevue_buffer_grow(buf, req->total_len);
     kevue_buffer_append(buf, KEVUE_MAGIC_BYTE, KEVUE_MAGIC_BYTE_SIZE);
@@ -221,20 +248,31 @@ KevueErr kevue_request_serialize(KevueRequest *req, Buffer *buf)
     u16 kl = htobe16(req->key_len);
     kevue_buffer_append(buf, &kl, sizeof(req->key_len));
     if (req->key_len > 0) {
-        if (req->key == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
-        kevue_buffer_append(buf, req->key, req->key_len);
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            u64 k = htobe64(req->key.num);
+            kevue_buffer_append(buf, &k, req->key_len);
+        } else {
+            if (req->key.ptr == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
+            kevue_buffer_append(buf, req->key.ptr, req->key_len);
+        }
     }
     if (req->val_len > 0) {
         u16 vl = htobe16(req->val_len);
         kevue_buffer_append(buf, &vl, sizeof(req->val_len));
-        if (req->val == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
-        kevue_buffer_append(buf, req->val, req->val_len);
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            u64 v = htobe64(req->val.num);
+            kevue_buffer_append(buf, &v, req->val_len);
+        } else {
+            if (req->val.ptr == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
+            kevue_buffer_append(buf, req->val.ptr, req->val_len);
+        }
     }
     return KEVUE_ERR_OK;
 }
 
 void kevue_request_print(KevueRequest *req)
 {
+    if (req->cmd == PING) return;
     fputs("Request: \n", stdout);
     fprintf(stdout, "\tTotal Length: %u\n", req->total_len);
     fprintf(stdout, "\tCommand Length: %u\n", req->cmd_len);
@@ -242,14 +280,22 @@ void kevue_request_print(KevueRequest *req)
     fprintf(stdout, "\tKey Length: %u\n", req->key_len);
     if (req->key_len > 0) {
         fputs("\tKey: ", stdout);
-        fwrite(req->key, sizeof(*req->key), req->key_len, stdout);
-        fputc('\n', stdout);
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            fprintf(stdout, "%zu\n", req->key.num);
+        } else {
+            fwrite(req->key.ptr, sizeof(*req->key.ptr), req->key_len, stdout);
+            fputc('\n', stdout);
+        }
     }
     if (req->val_len > 0) {
         fprintf(stdout, "\tValue Length: %u\n", req->val_len);
         fputs("\tValue: ", stdout);
-        fwrite(req->val, sizeof(*req->val), req->val_len, stdout);
-        fputc('\n', stdout);
+        if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
+            fprintf(stdout, "%zu\n", req->val.num);
+        } else {
+            fwrite(req->val.ptr, sizeof(*req->val.ptr), req->val_len, stdout);
+            fputc('\n', stdout);
+        }
     }
     fflush(stdout);
 }
@@ -394,6 +440,7 @@ KevueErr kevue_response_serialize(KevueResponse *resp, Buffer *buf)
 
 void kevue_response_print(KevueResponse *resp)
 {
+    if (resp->cmd == PING) return;
     fputs("Response: \n", stdout);
     fprintf(stdout, "\tTotal Length: %lu\n", resp->total_len);
     fprintf(stdout, "\tCommand Length: %u\n", resp->cmd_len);

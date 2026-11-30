@@ -339,7 +339,8 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
     resp->err_code = KEVUE_ERR_OK;
     resp->cmd = req->cmd;
     resp->cmd_len = req->cmd_len;
-    u64 hm_len = 0;
+    u64  hm_len = 0;
+    bool res = false;
     if (!c->handshake_done && resp->cmd != HELLO) {
         resp->err_code = KEVUE_ERR_HANDSHAKE;
         c->closed = true;
@@ -355,7 +356,7 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         c->handshake_done = true;
         break;
     case GET:
-        if (!hm->ops->kevue_hm_get(hm, req->key, req->key_len, hmbuf)) {
+        if (!hm->ops->kevue_hm_get(hm, req->key.ptr, req->key_len, hmbuf)) {
             resp->err_code = KEVUE_ERR_NOT_FOUND;
         } else {
             resp->val_len = (u16)hmbuf->size;
@@ -363,19 +364,19 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case SET:
-        if (!hm->ops->kevue_hm_put(hm, req->key, req->key_len, req->val, req->val_len)) {
+        if (!hm->ops->kevue_hm_put(hm, req->key.ptr, req->key_len, req->val.ptr, req->val_len)) {
             resp->err_code = KEVUE_ERR_OPERATION;
         }
         break;
     case DEL:
-        if (!hm->ops->kevue_hm_del(hm, req->key, req->key_len)) {
+        if (!hm->ops->kevue_hm_del(hm, req->key.ptr, req->key_len)) {
             resp->err_code = KEVUE_ERR_NOT_FOUND;
         }
         break;
     case PING:
         if (req->key_len > 0) {
             resp->val_len = req->key_len;
-            kevue_buffer_write(hmbuf, req->key, req->key_len);
+            kevue_buffer_write(hmbuf, req->key.ptr, req->key_len);
         } else {
             resp->val_len = 4;
             kevue_buffer_write(hmbuf, "PONG", resp->val_len);
@@ -389,7 +390,14 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         resp->val = hmbuf;
         break;
     case ITEMS:
-        if (!hm->ops->kevue_hm_items(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_items_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_items_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_items(hm, hmbuf);
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;
@@ -397,7 +405,20 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case KEYS:
-        if (!hm->ops->kevue_hm_keys(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_keys_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_keys_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_keys(hm, hmbuf);
+        }
+        if (!res) {
+            resp->err_code = KEVUE_ERR_OPERATION;
+        } else {
+            resp->val_len = (u64)hmbuf->size;
+            resp->val = hmbuf;
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;
@@ -405,7 +426,14 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case VALUES:
-        if (!hm->ops->kevue_hm_values(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_values_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_values_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_values(hm, hmbuf);
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;

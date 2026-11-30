@@ -123,6 +123,13 @@
 #define print_info(ts, fmt, ...) fprintf(stdout, "[%s] INFO: " fmt "\n", ts, ##__VA_ARGS__)
 
 #ifdef TRACE
+#define print_trace(ts) \
+    fprintf(stdout, "[%s] TRACE: %s:%d:%s\n", ts, __FILE__, __LINE__, __func__)
+#else
+#define print_trace(ts) ((void)0)
+#endif
+
+#ifdef TRACE
 #define print_expr_val(fmt, expr) fprintf(stdout, #expr " = " fmt "\n", (expr))
 #else
 #define print_expr_val(ts, fmt, ...) ((void)0)

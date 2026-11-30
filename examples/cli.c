@@ -18,7 +18,6 @@
  * @brief kevue client CLI example.
  */
 
-#include "protocol.h"
 #include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -53,6 +52,7 @@ typedef struct KevueClientParseResult {
 
 static void kevue__usage(FILE *stream);
 static void kevue__info(FILE *stream);
+static bool parse_u64(const u8 *s, size_t len, u64 *out);
 static bool kevue__parse_chunk(Buffer *buf, Buffer *out);
 static void kevue__trim_left(Buffer *buf);
 static KevueClientParseResult *kevue__parse_command_line(Buffer *buf);
@@ -94,6 +94,21 @@ static bool kevue__parse_chunk(Buffer *buf, Buffer *out)
     default:
         kevue_buffer_read_until(buf, out, ' ');
     }
+    return true;
+}
+
+static bool parse_u64(const u8 *s, size_t len, u64 *out)
+{
+    if (len == 0) return false;
+    u64 v = 0;
+    for (size_t i = 0; i < len; i++) {
+        u8 c = s[i];
+        if (c < '0' || c > '9') return false;
+        u64 d = c - '0';
+        if (v > (UINT64_MAX - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    *out = v;
     return true;
 }
 
@@ -165,6 +180,21 @@ static char *kevue__hints(const char *buf, int *color, int *bold)
         *color = 90;
         *bold = 0;
         return "[message]";
+    }
+    if (!strncasecmp(buf, "ITEMS ", 6)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
+    }
+    if (!strncasecmp(buf, "KEYS ", 4)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
+    }
+    if (!strncasecmp(buf, "VALUES ", 7)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
     }
     return NULL;
 }
@@ -264,7 +294,7 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
         return NULL;
     }
     // check for commands with 0 arguments
-    if (buf->offset != offset && (pr->cmd == COUNT || pr->cmd == ITEMS || pr->cmd == KEYS || pr->cmd == VALUES)) {
+    if (buf->offset != offset && (pr->cmd == COUNT)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
@@ -283,7 +313,8 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
             return NULL;
         }
     } else {
-        if (pr->cmd != SET) {
+        // check for commands with 1 argument
+        if (pr->cmd != SET && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES) {
             fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
             kevue__client_parse_result_destroy(ma, pr);
             return NULL;
@@ -513,6 +544,7 @@ int main(int argc, char **argv)
             continue;
         }
         linenoiseHide(&ls);
+        bool res = false;
         switch (pr->cmd) {
         case GET:
             if (kevue_client_get(kc, resp, pr->key->ptr, (u16)pr->key->size)) {
@@ -567,7 +599,32 @@ int main(int argc, char **argv)
             }
             break;
         case ITEMS:
-            if (kevue_client_items(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_items_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_items_n(kc, resp, num);
+            } else {
+                res = kevue_client_items(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -599,7 +656,32 @@ int main(int argc, char **argv)
             }
             break;
         case KEYS:
-            if (kevue_client_keys(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_keys_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_keys_n(kc, resp, num);
+            } else {
+                res = kevue_client_keys(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -624,7 +706,32 @@ int main(int argc, char **argv)
             }
             break;
         case VALUES:
-            if (kevue_client_values(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_values_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_values_n(kc, resp, num);
+            } else {
+                res = kevue_client_values(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -655,6 +762,7 @@ int main(int argc, char **argv)
         default:
             UNREACHABLE("Possibly forgot to add new command to switch case");
         }
+    reset_cmdline:
         fflush(stdout);
         kevue_buffer_reset(cmdline);
         kevue__client_parse_result_destroy(ma, pr);

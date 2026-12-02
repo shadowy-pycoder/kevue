@@ -50,7 +50,7 @@ struct Arena {
 #ifdef TRACE
     u64 push_count, bytes_pushed, bytes_popped, pad_bytes, zeroed_bytes;
     u64 peak_pos, peak_cmt, commit_calls, decommit_calls;
-    u64 clear_count;
+    u64 failed_commit_calls, failed_decommit_calls, clear_count;
 #endif
 };
 
@@ -91,8 +91,14 @@ Arena *kevue_arena_create(u64 reserve_size, u64 commit_size)
 
     Arena *arena = memory_reserve(reserve_size);
     if (arena == NULL) return NULL;
-
-    if (!memory_commit(arena, commit_size)) {
+    bool res = memory_commit(arena, commit_size);
+#ifdef TRACE
+    arena->commit_calls += 1;
+#endif
+    if (!res) {
+#ifdef TRACE
+        arena->failed_commit_calls += 1;
+#endif
         return NULL;
     }
     arena->res_size = reserve_size;
@@ -100,7 +106,6 @@ Arena *kevue_arena_create(u64 reserve_size, u64 commit_size)
     arena->pos = KEVUE_ARENA_HEADER_SIZE;
     arena->cmt_pos = commit_size;
 #ifdef TRACE
-    arena->commit_calls += 1;
     arena->peak_cmt = arena->cmt_pos;
     arena->peak_pos = arena->pos;
 #endif
@@ -111,7 +116,7 @@ void kevue_arena_destroy(Arena *arena)
 {
 #ifdef TRACE
     print_trace(generate_timestamp());
-    print_expr_val("%p", arena);
+    print_expr_val("%p", (void *)arena);
     print_expr_val("%zu", arena->res_size);
     print_expr_val("%zu", arena->cmt_chunk_size);
     print_expr_val("%zu", arena->pos);
@@ -126,6 +131,8 @@ void kevue_arena_destroy(Arena *arena)
     print_expr_val("%zu", arena->commit_calls);
     print_expr_val("%zu", arena->decommit_calls);
     print_expr_val("%zu", arena->clear_count);
+    print_expr_val("%zu", arena->failed_commit_calls);
+    print_expr_val("%zu", arena->failed_decommit_calls);
 #endif
     memory_free(arena, arena->res_size);
 }
@@ -157,15 +164,21 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
         u64 new_cmt_pos = next_pos;
         u64 new_cmt_pos_aligned = new_cmt_pos + arena->cmt_chunk_size - 1;
         new_cmt_pos_aligned -= new_cmt_pos_aligned % arena->cmt_chunk_size;
-        u64 new_cmt_pos_clamped = min(new_cmt_pos_aligned, arena->res_size);
-        u8 *new_ptr = (u8 *)arena + arena->cmt_pos;
-        u64 cmt_size = new_cmt_pos_clamped - arena->cmt_pos;
-        if (!memory_commit(new_ptr, cmt_size)) {
+        u64  new_cmt_pos_clamped = min(new_cmt_pos_aligned, arena->res_size);
+        u8  *new_ptr = (u8 *)arena + arena->cmt_pos;
+        u64  cmt_size = new_cmt_pos_clamped - arena->cmt_pos;
+        bool res = memory_commit(new_ptr, cmt_size);
+#ifdef TRACE
+        arena->commit_calls += 1;
+#endif
+        if (!res) {
+#ifdef TRACE
+            arena->failed_commit_calls += 1;
+#endif
             return NULL;
         }
         arena->cmt_pos = new_cmt_pos_clamped;
 #ifdef TRACE
-        arena->commit_calls += 1;
         arena->peak_cmt = max(arena->cmt_pos, arena->peak_cmt);
 #endif
     }
@@ -254,14 +267,18 @@ void kevue_arena_shrink(Arena *arena)
     new_cmt_pos_aligned -= new_cmt_pos_aligned % arena->cmt_chunk_size;
     u64 new_cmt_pos_clamped = min(new_cmt_pos_aligned, arena->res_size);
     if (new_cmt_pos_clamped >= arena->cmt_pos) return;
-    u64 cmt_size = arena->cmt_pos - new_cmt_pos_clamped;
-    u8 *new_ptr = (u8 *)arena + new_cmt_pos_clamped;
-    if (!memory_decommit(new_ptr, cmt_size)) {
-        return;
-    }
+    u64  cmt_size = arena->cmt_pos - new_cmt_pos_clamped;
+    u8  *new_ptr = (u8 *)arena + new_cmt_pos_clamped;
+    bool res = memory_decommit(new_ptr, cmt_size);
 #ifdef TRACE
     arena->decommit_calls += 1;
 #endif
+    if (!res) {
+#ifdef TRACE
+        arena->failed_decommit_calls += 1;
+#endif
+        return;
+    }
     arena->cmt_pos = new_cmt_pos_clamped;
 }
 

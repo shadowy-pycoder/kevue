@@ -756,7 +756,7 @@ static int kevue__create_server_sock(u8 *host, u8 *port, u64 recv_buf_size, u64 
         close(server_sock);
         return -1;
     }
-    if (!check) print_info(generate_timestamp(), "kevue server listening on %s:%s", host, port);
+    if (!check) print_info(generate_timestamp(), "[PID: %d] kevue TCP server listening on %s:%s", getpid(), host, port);
     return server_sock;
 }
 
@@ -819,7 +819,7 @@ static int kevue__create_server_unix_sock(u8 *path, u64 recv_buf_size, u64 send_
         close(server_sock);
         return -1;
     }
-    print_info(generate_timestamp(), "kevue server listening on %s", addr.sun_path);
+    print_info(generate_timestamp(), "[PID: %d] kevue UNIX server listening on %s", getpid(), addr.sun_path);
     return server_sock;
 }
 

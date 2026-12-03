@@ -55,7 +55,7 @@ static void kevue__info(FILE *stream);
 static bool parse_u64(const u8 *s, size_t len, u64 *out);
 static bool kevue__parse_chunk(Buffer *buf, Buffer *out);
 static void kevue__trim_left(Buffer *buf);
-static KevueClientParseResult *kevue__parse_command_line(Buffer *buf);
+static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buffer *buf);
 static void kevue__client_parse_result_destroy(KevueAllocator *ma, KevueClientParseResult *pr);
 static void kevue__completion(const char *buf, linenoiseCompletions *lc);
 static char *kevue__hints(const char *buf, int *color, int *bold);
@@ -199,10 +199,9 @@ static char *kevue__hints(const char *buf, int *color, int *bold)
     return NULL;
 }
 
-static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
+static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buffer *buf)
 {
     // TODO: improve command dispatching
-    KevueAllocator         *ma = buf->ma;
     KevueClientParseResult *pr = (KevueClientParseResult *)ma->malloc(sizeof(KevueClientParseResult), kevue_alignof(KevueClientParseResult), ma->ctx);
     if (pr == NULL) return NULL;
     memset(pr, 0, sizeof(*pr));
@@ -374,24 +373,27 @@ int main(int argc, char **argv)
     conf.read_timeout = *(int *)read_timeout;
     conf.write_timeout = *(int *)write_timeout;
 #if defined(USE_ARENA)
-    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(GiB(1), MiB(32));
     KevueAllocator *ma = &arena_ma;
+    KevueAllocator  arena_temp = kevue_allocator_from_arena_sizes(MiB(64), MiB(1));
+    KevueAllocator *temp = &arena_temp;
 #else
     KevueAllocator *ma = kevue_allocator();
+    KevueAllocator *temp = ma;
 #endif
     KevueClient *kc = kevue_client_create(ma, &conf);
-    if (kc == NULL) exit(EXIT_FAILURE);
+    if (kc == NULL) goto client_setup_failed;
     KevueResponse *resp = (KevueResponse *)ma->malloc(sizeof(*resp), kevue_alignof(KevueResponse), ma->ctx);
     if (resp == NULL) {
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     memset(resp, 0, sizeof(*resp));
     if (!kevue_client_hello(kc, resp)) {
         print_err(generate_timestamp(), "%s", kevue_error_code_to_string[resp->err_code]);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct epoll_event events[MAX_EVENTS] = { 0 };
     int                epfd = epoll_create1(0);
@@ -399,7 +401,7 @@ int main(int argc, char **argv)
         print_err(generate_timestamp(), "Creating epoll file descriptor failed %s", strerror(errno));
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     if (tfd < 0) {
@@ -407,7 +409,7 @@ int main(int argc, char **argv)
         close(epfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct itimerspec timer = { 0 };
     timer.it_value.tv_sec = PING_INTERVAL_SECONDS;
@@ -418,7 +420,7 @@ int main(int argc, char **argv)
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct epoll_event ev;
     ev.data.fd = tfd;
@@ -429,18 +431,19 @@ int main(int argc, char **argv)
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     linenoiseSetCompletionCallback(kevue__completion);
     linenoiseSetHintsCallback(kevue__hints);
     linenoiseHistoryLoad(HISTORY_PATH);
     linenoiseSetMultiLine(1);
 
+    kevue__info(stdout);
     bool unix = conf.unix_path != NULL && conf.unix_path[0] != '\0';
     if (unix) {
-        print_info(generate_timestamp(), "Connected to %s", conf.unix_path);
+        print_info(generate_timestamp(), "[PID: %d] Connected to %s", getpid(), conf.unix_path);
     } else {
-        print_info(generate_timestamp(), "Connected to %s:%s", conf.host, conf.port);
+        print_info(generate_timestamp(), "[PID: %d] Connected to %s:%s", getpid(), conf.host, conf.port);
     }
     char prompt[PROMPT_LENGTH];
     int  n;
@@ -457,7 +460,7 @@ int main(int argc, char **argv)
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     char *line;
     int   nready;
@@ -465,7 +468,8 @@ int main(int argc, char **argv)
     while (true) {
         if (unrecoverable_error_occured) goto client_close_fail;
         struct linenoiseState ls;
-        char                  buf[BUF_SIZE];
+
+        char buf[BUF_SIZE];
         linenoiseEditStart(&ls, -1, -1, buf, sizeof(buf), prompt);
         ev.data.fd = ls.ifd;
         ev.events = EPOLLIN;
@@ -537,7 +541,7 @@ int main(int argc, char **argv)
             goto client_close;
         }
         kevue_buffer_write(cmdline, line, strlen(line));
-        KevueClientParseResult *pr = kevue__parse_command_line(cmdline);
+        KevueClientParseResult *pr = kevue__parse_command_line(temp, cmdline);
         if (pr == NULL) {
             free(line);
             kevue_buffer_reset(cmdline);
@@ -765,10 +769,13 @@ int main(int argc, char **argv)
     reset_cmdline:
         fflush(stdout);
         kevue_buffer_reset(cmdline);
-        kevue__client_parse_result_destroy(ma, pr);
+        kevue__client_parse_result_destroy(temp, pr);
         linenoiseHistoryAdd(line); // Add to the history.
         linenoiseHistorySave(HISTORY_PATH); /* Save the history on disk. */
         free(line);
+#if defined(USE_ARENA)
+        kevue_arena_clear(temp->ctx);
+#endif
     }
 client_close:
     close(epfd);
@@ -777,7 +784,11 @@ client_close:
     kevue_buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
-    return 0;
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+    kevue_arena_destroy(temp->ctx);
+#endif
+    exit(EXIT_SUCCESS);
 client_close_fail:
     close(epfd);
     close(tfd);
@@ -785,5 +796,10 @@ client_close_fail:
     kevue_buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
+client_setup_failed:
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+    kevue_arena_destroy(temp->ctx);
+#endif
     exit(EXIT_FAILURE);
 }

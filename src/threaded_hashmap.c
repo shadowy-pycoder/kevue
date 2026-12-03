@@ -54,7 +54,7 @@
 
 _Static_assert(is_pow2(HASHMAP_BUCKET_INITIAL_COUNT), "HASHMAP_BUCKET_INITIAL_COUNT must be a power of two");
 _Static_assert(is_pow2(HASHMAP_BUCKET_MAX_COUNT), "HASHMAP_BUCKET_MAX_COUNT must be a power of two");
-_Static_assert(is_pow2_or_0(HASHMAP_BUCKET_LOCK_COUNT), "HASHMAP_BUCKET_LOCK_COUNT must be a power of two or 0");
+_Static_assert(is_pow2_or_0(HASHMAP_BUCKET_LOCK_COUNT), "HASHMAP_BUCKET_LOCK_COUNT must be a power of two");
 _Static_assert(is_pow2(HASHMAP_RESIZE_FACTOR), "HASHMAP_RESIZE_FACTOR must be a power of two");
 _Static_assert(is_pow2(HASHMAP_SLOT_MAX_COUNT), "HASHMAP_SLOT_MAX_COUNT must be a power of two");
 
@@ -78,8 +78,22 @@ static u64 kevue__hm_threaded_len(HashMap *hm);
 static void kevue__hm_threaded_resize(HashMapThreaded *hm_internal, u64 new_size);
 static inline pthread_mutex_t *kevue__hm_threaded_bucket_lock(u64 bucket_idx);
 
-static pthread_mutex_t bucket_locks[HASHMAP_BUCKET_LOCK_COUNT];
-static pthread_mutex_t resize_lock;
+typedef struct __attribute__((aligned(64))) {
+    pthread_mutex_t m;
+} BucketLock;
+
+static BucketLock bucket_locks[HASHMAP_BUCKET_LOCK_COUNT];
+
+typedef struct __attribute__((aligned(64))) {
+    pthread_mutex_t m;
+} ResizeLock;
+
+static ResizeLock resize_lock;
+
+_Static_assert(sizeof(BucketLock) == 64, "");
+_Static_assert(kevue_alignof(BucketLock) == 64, "");
+_Static_assert(sizeof(ResizeLock) == 64, "");
+_Static_assert(kevue_alignof(ResizeLock) == 64, "");
 
 typedef struct Entry {
     u64 hash;
@@ -129,7 +143,7 @@ static const HashMapOps hm_ops = {
 
 static inline pthread_mutex_t *kevue__hm_threaded_bucket_lock(u64 bucket_idx)
 {
-    return &bucket_locks[bucket_idx & (HASHMAP_BUCKET_LOCK_COUNT - 1)];
+    return &bucket_locks[bucket_idx & (HASHMAP_BUCKET_LOCK_COUNT - 1)].m;
 }
 
 HashMap *kevue_hm_threaded_create(KevueAllocator *ma)
@@ -167,9 +181,9 @@ HashMap *kevue_hm_threaded_create(KevueAllocator *ma)
     for (u64 bucket = 0; bucket < hm_internal->bucket_count; bucket++) {
         kevue_dyna_init(hm_internal->dma, &hm_internal->buckets[bucket], HASHMAP_BUCKET_ENTRY_INITIAL_COUNT);
     }
-    mutex_init(&resize_lock, NULL);
+    mutex_init(&resize_lock.m, NULL);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_init(&bucket_locks[lock], NULL);
+        mutex_init(&bucket_locks[lock].m, NULL);
     }
     hm->internal = hm_internal;
     return hm;
@@ -180,9 +194,9 @@ static void kevue__hm_threaded_destroy(HashMap *hm)
     if (hm == NULL) return;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_destroy(&bucket_locks[lock]);
+        mutex_destroy(&bucket_locks[lock].m);
     }
-    mutex_destroy(&resize_lock);
+    mutex_destroy(&resize_lock.m);
 #if defined(USE_ARENA)
     kevue_arena_destroy(hm_internal->new_buckets.ctx);
     kevue_arena_destroy(hm_internal->old_buckets.ctx);
@@ -205,9 +219,9 @@ static bool kevue__hm_threaded_put(HashMap *hm, const void *key, u64 key_len, co
 {
     if (hm == NULL || hm->internal == NULL || key_len == 0 || val_len == 0) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     if (hm_internal->slots_taken >= HASHMAP_SLOT_MAX_COUNT) {
-        mutex_unlock(&resize_lock);
+        mutex_unlock(&resize_lock.m);
         return false;
     }
     if (hm_internal->bucket_count < HASHMAP_BUCKET_MAX_COUNT) {
@@ -218,7 +232,7 @@ static bool kevue__hm_threaded_put(HashMap *hm, const void *key, u64 key_len, co
     u64 hash = rapidhash_withSeed(key, key_len, hm_internal->seed);
     u64 idx = hash & (hm_internal->bucket_count - 1);
     mutex_lock(kevue__hm_threaded_bucket_lock(idx));
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     if (hm_internal->buckets[idx].len > 0) {
         // check if key already exist
         kevue_dyna_foreach(&hm_internal->buckets[idx], entry_ptr)
@@ -259,9 +273,9 @@ static bool kevue__hm_threaded_put(HashMap *hm, const void *key, u64 key_len, co
     memcpy(entry->data + key_len, val, val_len);
     kevue_dyna_append(hm_internal->dma, &hm_internal->buckets[idx], entry);
     mutex_unlock(kevue__hm_threaded_bucket_lock(idx));
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     hm_internal->slots_taken++;
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -269,11 +283,11 @@ static bool kevue__hm_threaded_get(HashMap *hm, const void *key, u64 key_len, Bu
 {
     if (hm == NULL || hm->internal == NULL || key_len == 0) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     u64 hash = rapidhash_withSeed(key, key_len, hm_internal->seed);
     u64 idx = hash & (hm_internal->bucket_count - 1);
     mutex_lock(kevue__hm_threaded_bucket_lock(idx));
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     if (hm_internal->buckets[idx].len == 0) {
         mutex_unlock(kevue__hm_threaded_bucket_lock(idx));
         return false;
@@ -295,7 +309,7 @@ static bool kevue__hm_threaded_del(HashMap *hm, const void *key, u64 key_len)
 {
     if (hm == NULL || hm->internal == NULL || key_len == 0) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     if (hm_internal->bucket_count > hm_internal->initial_bucket_count) {
         if ((f64)hm_internal->bucket_count * HASHMAP_MIN_LOAD > (f64)hm_internal->slots_taken) {
             kevue__hm_threaded_resize(hm_internal, max(hm_internal->initial_bucket_count, hm_internal->bucket_count / HASHMAP_RESIZE_FACTOR));
@@ -304,7 +318,7 @@ static bool kevue__hm_threaded_del(HashMap *hm, const void *key, u64 key_len)
     u64 hash = rapidhash_withSeed(key, key_len, hm_internal->seed);
     u64 idx = hash & (hm_internal->bucket_count - 1);
     mutex_lock(kevue__hm_threaded_bucket_lock(idx));
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     if (hm_internal->buckets[idx].len == 0) {
         mutex_unlock(kevue__hm_threaded_bucket_lock(idx));
         return false;
@@ -317,9 +331,9 @@ static bool kevue__hm_threaded_del(HashMap *hm, const void *key, u64 key_len)
             hm_internal->ma->free(*entry_ptr, hm_internal->ma->ctx);
             kevue_dyna_remove(&hm_internal->buckets[idx], (u64)eidx);
             mutex_unlock(kevue__hm_threaded_bucket_lock(idx));
-            mutex_lock(&resize_lock);
+            mutex_lock(&resize_lock.m);
             hm_internal->slots_taken--;
-            mutex_unlock(&resize_lock);
+            mutex_unlock(&resize_lock.m);
             return true;
         }
     }
@@ -337,9 +351,9 @@ static u64 kevue__hm_threaded_len(HashMap *hm)
 {
     if (hm == NULL || hm->internal == NULL) return 0;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     u64 hm_len = (u64)hm_internal->slots_taken;
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return hm_len;
 }
 
@@ -347,10 +361,10 @@ static bool kevue__hm_threaded_items(HashMap *hm, Buffer *buf)
 {
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
@@ -368,7 +382,7 @@ static bool kevue__hm_threaded_items(HashMap *hm, Buffer *buf)
             kevue_buffer_append(buf, entry->data + key_len, val_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -377,10 +391,10 @@ static bool kevue__hm_threaded_items_n(HashMap *hm, Buffer *buf, u64 n)
 
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     n = min(n, hm_internal->slots_taken);
     u64 items_found = 0;
@@ -402,7 +416,7 @@ static bool kevue__hm_threaded_items_n(HashMap *hm, Buffer *buf, u64 n)
         }
     }
 early:
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -411,10 +425,10 @@ static bool kevue__hm_threaded_items_offset(HashMap *hm, Buffer *buf, u64 offset
     if (offset == 0 && limit == 0) return kevue__hm_threaded_items(hm, buf);
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     offset = min(offset, hm_internal->bucket_count);
     if (limit == 0 || limit > hm_internal->bucket_count - offset) {
@@ -437,7 +451,7 @@ static bool kevue__hm_threaded_items_offset(HashMap *hm, Buffer *buf, u64 offset
             kevue_buffer_append(buf, entry->data + key_len, val_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -445,10 +459,10 @@ static bool kevue__hm_threaded_keys(HashMap *hm, Buffer *buf)
 {
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
@@ -462,7 +476,7 @@ static bool kevue__hm_threaded_keys(HashMap *hm, Buffer *buf)
             kevue_buffer_append(buf, entry->data, key_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -471,10 +485,10 @@ static bool kevue__hm_threaded_keys_n(HashMap *hm, Buffer *buf, u64 n)
 
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     n = min(n, hm_internal->slots_taken);
     u64 keys_found = 0;
@@ -493,7 +507,7 @@ static bool kevue__hm_threaded_keys_n(HashMap *hm, Buffer *buf, u64 n)
         }
     }
 early:
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -502,10 +516,10 @@ static bool kevue__hm_threaded_keys_offset(HashMap *hm, Buffer *buf, u64 offset,
     if (offset == 0 && limit == 0) return kevue__hm_threaded_keys(hm, buf);
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     offset = min(offset, hm_internal->bucket_count);
     if (limit == 0 || limit > hm_internal->bucket_count - offset) {
@@ -525,7 +539,7 @@ static bool kevue__hm_threaded_keys_offset(HashMap *hm, Buffer *buf, u64 offset,
             kevue_buffer_append(buf, entry->data, key_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -534,10 +548,10 @@ static bool kevue__hm_threaded_values(HashMap *hm, Buffer *buf)
 
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
@@ -552,7 +566,7 @@ static bool kevue__hm_threaded_values(HashMap *hm, Buffer *buf)
             kevue_buffer_append(buf, entry->data + key_len, val_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -561,10 +575,10 @@ static bool kevue__hm_threaded_values_n(HashMap *hm, Buffer *buf, u64 n)
 
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     n = min(n, hm_internal->slots_taken);
     u64 values_found = 0;
@@ -584,7 +598,7 @@ static bool kevue__hm_threaded_values_n(HashMap *hm, Buffer *buf, u64 n)
         }
     }
 early:
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -593,10 +607,10 @@ static bool kevue__hm_threaded_values_offset(HashMap *hm, Buffer *buf, u64 offse
     if (offset == 0 && limit == 0) return kevue__hm_threaded_values(hm, buf);
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
-    mutex_lock(&resize_lock);
+    mutex_lock(&resize_lock.m);
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     offset = min(offset, hm_internal->bucket_count);
     if (limit == 0 || limit > hm_internal->bucket_count - offset) {
@@ -617,7 +631,7 @@ static bool kevue__hm_threaded_values_offset(HashMap *hm, Buffer *buf, u64 offse
             kevue_buffer_append(buf, entry->data + key_len, val_len);
         }
     }
-    mutex_unlock(&resize_lock);
+    mutex_unlock(&resize_lock.m);
     return true;
 }
 
@@ -635,8 +649,8 @@ static void kevue__hm_threaded_resize(HashMapThreaded *hm_internal, u64 new_size
     }
     // this ensures that all bucket locks are released by getters and setters
     for (u64 lock = 0; lock < HASHMAP_BUCKET_LOCK_COUNT; lock++) {
-        mutex_lock(&bucket_locks[lock]);
-        mutex_unlock(&bucket_locks[lock]);
+        mutex_lock(&bucket_locks[lock].m);
+        mutex_unlock(&bucket_locks[lock].m);
     }
     for (u64 bucket = 0; bucket < new_size; bucket++) {
         kevue_dyna_init(ma, &new_buckets[bucket], HASHMAP_BUCKET_ENTRY_INITIAL_COUNT);

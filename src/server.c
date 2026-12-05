@@ -88,6 +88,8 @@ _Static_assert(is_pow2(KEVUE_CONNECTION_POOL_CHUNK_SIZE), "KEVUE_CONNECTION_POOL
 #define MAX_EVENTS    500
 #define EPOLL_TIMEOUT (30 * 1000)
 
+static pthread_barrier_t start_barrier;
+
 bool shutting_down = false;
 
 typedef struct sockaddr_storage SockAddr;
@@ -348,9 +350,20 @@ static void *kevue__handle_server_epoll(void *args)
     int              esock = *esargs->esock;
     HashMap         *hm = esargs->hm;
     KevueAllocator  *ma = esargs->ma;
+
+#if !defined(SINGLE_THREADED_TCP_SERVER) && !defined(SINGLE_THREADED_UNIX_SERVER)
+    pthread_barrier_wait(&start_barrier);
+#endif
+
     ma->free(esargs, ma->ctx);
-    // FIXME: use separate arena for each pool
-    ConnectionPool *pool = kevue__connection_pool_create(ma);
+    // FIXME: adjust memory usage for arena no defaults
+#if defined(USE_ARENA)
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator *pool_ma = &arena_ma;
+#else
+    KevueAllocator *pool_ma = ma;
+#endif
+    ConnectionPool *pool = kevue__connection_pool_create(pool_ma);
     if (pool == NULL) {
         print_err(generate_timestamp(), "[%d] Creating connection pool failed", tid);
         close(server_sock);
@@ -456,7 +469,9 @@ static void *kevue__handle_server_epoll(void *args)
 server_close:
     kevue__connection_pool_destroy(pool);
     print_debug(generate_timestamp(), "[%d] server closed", tid);
+#if !defined(SINGLE_THREADED_TCP_SERVER) && !defined(SINGLE_THREADED_UNIX_SERVER)
     pthread_exit(NULL);
+#endif
     return NULL;
 }
 
@@ -1198,13 +1213,25 @@ KevueServer *kevue_server_create(KevueAllocator *ma, KevueServerConfig *conf)
 
 void kevue_server_start(KevueServer *ks)
 {
-    for (int i = 0; i < ks->tcp_workers + ks->unix_workers; i++) {
+    int server_workers = ks->tcp_workers + ks->unix_workers;
+    if (server_workers > 1) {
+        pthread_barrier_init(&start_barrier, NULL, (unsigned int)server_workers + 1);
+        for (int i = 0; i < server_workers; i++) {
+            EpollServerArgs *esargs = (EpollServerArgs *)ks->ma->malloc(sizeof(*esargs), kevue_alignof(EpollServerArgs), ks->ma->ctx);
+            esargs->ssock = &ks->fds[i];
+            esargs->esock = &ks->efd;
+            esargs->hm = ks->hm;
+            esargs->ma = ks->ma;
+            pthread_create(&ks->threads[i], NULL, kevue__handle_server_epoll, esargs);
+        }
+        pthread_barrier_wait(&start_barrier);
+    } else {
         EpollServerArgs *esargs = (EpollServerArgs *)ks->ma->malloc(sizeof(*esargs), kevue_alignof(EpollServerArgs), ks->ma->ctx);
-        esargs->ssock = &ks->fds[i];
+        esargs->ssock = &ks->fds[0];
         esargs->esock = &ks->efd;
         esargs->hm = ks->hm;
         esargs->ma = ks->ma;
-        pthread_create(&ks->threads[i], NULL, kevue__handle_server_epoll, esargs);
+        kevue__handle_server_epoll(esargs);
     }
     while (!shutting_down)
         pause();
@@ -1217,8 +1244,11 @@ void kevue_server_start(KevueServer *ks)
         print_err(generate_timestamp(), "Writing to eventfd failed: %s", strerror(errno));
         exit(EXIT_FAILURE);
     }
-    for (int i = 0; i < ks->tcp_workers + ks->unix_workers; i++) {
-        pthread_join(ks->threads[i], NULL);
+    if (server_workers > 1) {
+        for (int i = 0; i < server_workers; i++) {
+            pthread_join(ks->threads[i], NULL);
+        }
+        pthread_barrier_destroy(&start_barrier);
     }
     if (ks->unix_workers > 0)
         print_info(generate_timestamp(), "UNIX server on %s gracefully shut down", ks->unix_path);

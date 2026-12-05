@@ -78,22 +78,30 @@ static u64 kevue__hm_threaded_len(HashMap *hm);
 static void kevue__hm_threaded_resize(HashMapThreaded *hm_internal, u64 new_size);
 static inline pthread_mutex_t *kevue__hm_threaded_bucket_lock(u64 bucket_idx);
 
-typedef struct __attribute__((aligned(64))) {
+typedef struct BucketLock BucketLock;
+
+struct BucketLock {
     pthread_mutex_t m;
-} BucketLock;
+} KEVUE_ATTR_ALIGN(64);
 
 static BucketLock bucket_locks[HASHMAP_BUCKET_LOCK_COUNT];
 
-typedef struct __attribute__((aligned(64))) {
+typedef struct ResizeLock ResizeLock;
+
+struct ResizeLock {
     pthread_mutex_t m;
-} ResizeLock;
+} KEVUE_ATTR_ALIGN(64);
 
+#ifndef __HASHMAP_SINGLE_THREADED
 static ResizeLock resize_lock;
+#endif
 
+#if defined(USE_ARENA)
 _Static_assert(sizeof(BucketLock) == 64, "");
 _Static_assert(kevue_alignof(BucketLock) == 64, "");
 _Static_assert(sizeof(ResizeLock) == 64, "");
 _Static_assert(kevue_alignof(ResizeLock) == 64, "");
+#endif
 
 typedef struct Entry {
     u64 hash;

@@ -39,6 +39,7 @@ static bool memory_free(void *ptr, size_t size);
 static void *kevue_malloc(size_t size, size_t align, void *ctx);
 static void *kevue_calloc(size_t n, size_t size, size_t align, void *ctx);
 static void *kevue_realloc(void *ptr, size_t size, size_t old_size, size_t align, void *ctx);
+static void *kevue_alloc_aligned(size_t size, size_t align, void *ctx);
 static void kevue_free(void *ptr, void *ctx);
 
 struct Arena {

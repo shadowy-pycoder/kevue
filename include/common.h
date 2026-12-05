@@ -161,6 +161,12 @@
 #define KEVUE_PRINTF_FORMAT(STRING_INDEX, FIRST_TO_CHECK)
 #endif
 
+#if (defined(__GNUC__) || defined(__clang__)) && defined(USE_ARENA)
+#define KEVUE_ATTR_ALIGN(a) __attribute__((aligned((a))))
+#else
+#define KEVUE_ATTR_ALIGN(a)
+#endif
+
 #define align_up_pow2(x, a) ((x) + ((a) - ((x) & ((a) - 1)) & ((a) - 1)))
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L

@@ -137,6 +137,24 @@ Performed on `13th Gen Intel(R) Core(TM) i7-1355U (12) @ 5.00 GHz` with perfoman
 ### Server
 
 ```bash
+# make release USE_JEMALLOC=0 USE_TCMALLOC=0 ASAN=0 DEBUG=0 USE_MIMALLOC=0 USE_ARENA=1 SINGLE_THREADED_UNIX_SERVER=1 -B
+# make run
+# clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_unix_server.c -o ./bin/kevue-bench-unix-server -DUSE_ARENA
+Inserting 10485760 items...
+Inserting 10485760 items takes: 39.340920384s (266535.71 req/sec)
+Getting 10485760 items...
+Getting 10485760 items takes: 41.361563613s (253514.59 req/sec)
+Fetching 10485760 items...
+Fetching 10485760 items takes: 0.599544789s
+Fetching 10485760 keys...
+Fetching 10485760 keys takes: 0.331908762s
+Fetching 10485760 values...
+Fetching 10485760 values takes: 0.335393740s
+Counting 10485760 entries...
+Counting 10485760 entries takes: 0.000261421s
+Deleting 10485760 items...
+Deleting 10485760 items takes: 43.141265312s (243056.39 req/sec)
+
 # make release -B SINGLE_THREADED_UNIX_SERVER=1
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_unix_server.c -o ./bin/kevue-bench-unix-server -DUSE_TCMALLOC -ltcmalloc
@@ -232,9 +250,7 @@ Counting 10485760 entries...
 Counting 10485760 entries takes: 0.000000016s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 0.873217436s (12008188.99 op/sec 83 ns/op)
-```
 
-```bash
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc
 taskset -c 0 ./bin/kevue-bench-hashmap
 Inserting 10485760 items...

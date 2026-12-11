@@ -29,6 +29,26 @@
 #include <arena_allocator.h>
 #include <common.h>
 
+#ifdef KEVUE_VALGRIND
+#include <valgrind/memcheck.h>
+#include <valgrind/valgrind.h>
+#define VG_NOACCESS(a, b)          VALGRIND_MAKE_MEM_NOACCESS((a), (b))
+#define VG_UNDEFINED(a, b)         VALGRIND_MAKE_MEM_UNDEFINED((a), (b))
+#define VG_DEFINED(a, b)           VALGRIND_MAKE_MEM_DEFINED((a), (b))
+#define VG_CREATE_MEMPOOL(a, b, c) VALGRIND_CREATE_MEMPOOL((a), (b), (c))
+#define VG_MEMPOOL_ALLOC(a, b, c)  VALGRIND_MEMPOOL_ALLOC((a), (b), (c))
+#define VG_MEMPOOL_TRIM(a, b, c)   VALGRIND_MEMPOOL_TRIM((a), (b), (c))
+#define VG_DESTROY_MEMPOOL(a)      VALGRIND_DESTROY_MEMPOOL((a))
+#else
+#define VG_NOACCESS(a, b)          ((void)0)
+#define VG_UNDEFINED(a, b)         ((void)0)
+#define VG_DEFINED(a, b)           ((void)0)
+#define VG_CREATE_MEMPOOL(a, b, c) ((void)0)
+#define VG_MEMPOOL_ALLOC(a, b, c)  ((void)0)
+#define VG_MEMPOOL_TRIM(a, b, c)   ((void)0)
+#define VG_DESTROY_MEMPOOL(a)      ((void)0)
+#endif
+
 #define KEVUE_ARENA_HEADER_SIZE (u64)sizeof(Arena)
 
 static u32 get_page_size();
@@ -110,6 +130,8 @@ Arena *kevue_arena_create(u64 reserve_size, u64 commit_size)
     arena->peak_cmt = arena->cmt_pos;
     arena->peak_pos = arena->pos;
 #endif
+    VG_CREATE_MEMPOOL(arena, 0, 0);
+    VG_NOACCESS((u8 *)arena + arena->pos, arena->cmt_pos - arena->pos);
     return arena;
 }
 
@@ -135,6 +157,7 @@ void kevue_arena_destroy(Arena *arena)
     print_expr_val("%zu", arena->failed_commit_calls);
     print_expr_val("%zu", arena->failed_decommit_calls);
 #endif
+    VG_DESTROY_MEMPOOL(arena);
     memory_free(arena, arena->res_size);
 }
 
@@ -178,6 +201,7 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
 #endif
             return NULL;
         }
+        VG_NOACCESS((u8 *)arena + arena->cmt_pos, cmt_size);
         arena->cmt_pos = new_cmt_pos_clamped;
 #ifdef TRACE
         arena->peak_cmt = max(arena->cmt_pos, arena->peak_cmt);
@@ -186,7 +210,10 @@ void *kevue_arena_push_aligned(Arena *arena, u64 size, u64 align, bool non_zero)
     void *out = NULL;
     if (arena->cmt_pos >= next_pos) {
         out = (u8 *)arena + prev_pos;
+        VG_NOACCESS((u8 *)arena + arena->pos, prev_pos - arena->pos); // padding
+        VG_MEMPOOL_ALLOC(arena, out, size);
         arena->pos = next_pos;
+        VG_DEFINED(out, size); // NOTE: memset occurs in another place
         if (size_to_zero > 0) {
             memset(out, 0, size_to_zero);
         }
@@ -207,6 +234,7 @@ void kevue_arena_pop(Arena *arena, u64 size)
 #ifdef TRACE
     arena->bytes_popped += size;
 #endif
+    VG_MEMPOOL_TRIM(arena, arena, arena->pos);
 }
 
 void kevue_arena_pop_to(Arena *arena, u64 pos)
@@ -281,6 +309,7 @@ void kevue_arena_shrink(Arena *arena)
         return;
     }
     arena->cmt_pos = new_cmt_pos_clamped;
+    VG_MEMPOOL_TRIM(arena, arena, arena->pos);
 }
 
 TempArena kevue_arena_temp_begin(Arena *arena)

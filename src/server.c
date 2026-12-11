@@ -354,7 +354,6 @@ static void *kevue__handle_server_epoll(void *args)
     pthread_barrier_wait(&start_barrier);
 
     ma->free(esargs, ma->ctx);
-    // FIXME: adjust memory usage for arena no defaults
 #if defined(USE_ARENA)
     KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(GiB(2), MiB(1));
     KevueAllocator *pool_ma = &arena_ma;
@@ -1075,6 +1074,9 @@ static void kevue__usage(FILE *stream)
 #endif
 #if defined(__HASHMAP_DETERMINISTIC)
     fprintf(stream, "__HASHMAP_DETERMINISTIC\n");
+#endif
+#if defined(HASHMAP_MAX_ITEMS_PER_QUERY)
+    fprintf(stream, "HASHMAP_MAX_ITEMS_PER_QUERY=%d\n", HASHMAP_MAX_ITEMS_PER_QUERY);
 #endif
 #if defined(KEVUE_CONNECTION_POOL_CHUNK_SIZE)
     fprintf(stream, "KEVUE_CONNECTION_POOL_CHUNK_SIZE=%u\n", KEVUE_CONNECTION_POOL_CHUNK_SIZE);

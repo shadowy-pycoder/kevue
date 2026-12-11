@@ -18,15 +18,19 @@ TCP_SERVER_WORKERS ?= $(shell command -v nproc >/dev/null 2>&1 && nproc || echo 
 CPPFLAGS := -I$(INCLUDE) -I$(LIB) -D_GNU_SOURCE -DVERSION=\"$(VERSION)\"
 LDFLAGS =
 LDLIBS  =
+MAFLAGS =
+MALIBS =
 GUI_LDFLAGS = -L$(RAYLIB_PATH)/lib/ -Wl,-Bdynamic
 GUI_LDLIBS  = -lraylib -lm
+USE_MALLOC ?= 0
 USE_JEMALLOC ?= auto
 USE_TCMALLOC ?= auto
 USE_MIMALLOC ?= auto
 USE_ARENA ?= auto
 DEBUG ?= 1
-ASAN ?= 1
+ASAN ?= 0
 TRACE ?= 0
+BENCHMARK ?= 0
 HISTORY_PATH ?= $(HOME)/.kevue_history
 SINGLE_THREADED_TCP_SERVER ?= 0
 SINGLE_THREADED_UNIX_SERVER ?= 0
@@ -39,8 +43,9 @@ RAYLIB_VERSION := 5.5.0
 RAYLIB_SONAME := 550
 
 ifeq ($(DEBUG),1)
-  CFLAGS += -g3 -O0
-  CPPFLAGS += -DDEBUG -D__HASHMAP_DETERMINISTIC
+  CFLAGS += -g3 -O0 -fno-omit-frame-pointer
+  CPPFLAGS += -DDEBUG -D__HASHMAP_DETERMINISTIC -DKEVUE_VALGRIND
+  LDLIBS += -fno-omit-frame-pointer
   GUI_LDFLAGS += -Wl,-rpath,$(RAYLIB_PATH)/lib/
   ifeq ($(TRACE),1)
     CPPFLAGS += -DTRACE
@@ -48,36 +53,53 @@ ifeq ($(DEBUG),1)
 else
   CFLAGS += -O3 -flto
   CPPFLAGS += -DNDEBUG
+  ifeq ($(BENCHMARK),0)
+    CPPFLAGS += -DHASHMAP_MAX_ITEMS_PER_QUERY=1000U
+  endif
   LDFLAGS += -flto
 endif
 
 ifeq ($(ASAN),1)
-  CFLAGS += -fsanitize=address,undefined,alignment -fsanitize=bounds -fno-omit-frame-pointer
-  LDFLAGS += -fsanitize=address,undefined,alignment -fsanitize=bounds -fno-omit-frame-pointer
+  CFLAGS += -fsanitize=address,undefined,alignment -fsanitize=bounds
+  LDFLAGS += -fsanitize=address,undefined,alignment -fsanitize=bounds
+endif
+
+ifeq ($(USE_MALLOC),1)
+  USE_ARENA := 0
   USE_TCMALLOC := 0
   USE_JEMALLOC := 0
   USE_MIMALLOC := 0
-  USE_ARENA := 0
+endif
+
+ifeq ($(USE_ARENA),auto)
+    USE_ARENA := 1
+endif
+
+ifeq ($(USE_ARENA),1)
+  USE_TCMALLOC := 0
+  USE_JEMALLOC := 0
+  USE_MIMALLOC := 0
+  MAFLAGS = -DUSE_ARENA
 endif
 
 
 ifeq ($(USE_TCMALLOC),auto)
   ifeq ($(shell pkg-config --exists libtcmalloc && echo yes),yes)
     USE_TCMALLOC := 1
-    USE_JEMALLOC := 0
-    USE_MIMALLOC := 0
-    USE_ARENA := 0
   else
     USE_TCMALLOC := 0
   endif
 endif
 
 ifeq ($(USE_TCMALLOC),1)
-  CPPFLAGS  += -DUSE_TCMALLOC
+  USE_ARENA := 0
+  USE_JEMALLOC := 0
+  USE_MIMALLOC := 0
+  MAFLAGS = -DUSE_TCMALLOC
   ifeq ($(DEBUG), 1)
-    LDLIBS  += -ltcmalloc_debug
+    MALIBS = -ltcmalloc_debug
   else
-    LDLIBS  += -ltcmalloc
+    MALIBS = -ltcmalloc
   endif
 endif
 
@@ -90,8 +112,11 @@ ifeq ($(USE_JEMALLOC),auto)
 endif
 
 ifeq ($(USE_JEMALLOC),1)
-  CPPFLAGS  += -DUSE_JEMALLOC
-  LDLIBS  += -ljemalloc
+  USE_ARENA := 0
+  USE_TCMALLOC := 0
+  USE_MIMALLOC := 0
+  MAFLAGS = -DUSE_JEMALLOC
+  MALIBS = -ljemalloc
 endif
 
 ifeq ($(USE_MIMALLOC),auto)
@@ -103,16 +128,11 @@ ifeq ($(USE_MIMALLOC),auto)
 endif
 
 ifeq ($(USE_MIMALLOC),1)
-  CPPFLAGS  += -DUSE_MIMALLOC
-  LDLIBS  += -lmimalloc
-endif
-
-ifeq ($(USE_ARENA),auto)
-    USE_ARENA := 1
-endif
-
-ifeq ($(USE_ARENA),1)
-  CPPFLAGS  += -DUSE_ARENA
+  USE_ARENA := 0
+  USE_TCMALLOC := 0
+  USE_JEMALLOC := 0
+  MAFLAGS = -DUSE_MIMALLOC
+  MALIBS = -lmimalloc
 endif
 
 ifneq ($(SINGLE_THREADED_UNIX_SERVER),0)
@@ -146,15 +166,15 @@ $(BIN):
 	mkdir -p $(BIN)
 
 $(BUILD)/%.o: $(SRC)/%.c  $(HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(MAFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: $(LIB)/%.c $(HEADERS) | $(BUILD)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -w -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(MAFLAGS) -w -c $< -o $@
 
 $(BUILD)/gui.o: CFLAGS += -Wno-overlength-strings -Wno-missing-braces -Wno-unused-parameter
 $(BUILD)/gui.o: CFLAGS := $(filter-out -Wconversion -Wswitch-enum,$(CFLAGS))
 $(BUILD)/%.o: $(EXAMPLES)/%.c | $(BUILD)
-	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(MAFLAGS) -c $< -o $@
 
 .PRECIOUS: $(OBJECTS) $(EXAMPLES_OBJECTS) $(FUZZ_OBJECTS)
 
@@ -164,10 +184,10 @@ $(BIN)/$(PROJNAME)-cli: CPPFLAGS += -DHISTORY_PATH=\"$(HISTORY_PATH)\"
 
 $(BIN)/$(PROJNAME)-gui: CPPFLAGS += -I$(RAYLIB_PATH)/include/
 $(BIN)/$(PROJNAME)-gui: $(COMMON_OBJECTS) $(BUILD)/gui.o | $(BIN)
-	$(CC) $^ $(LDFLAGS) $(LDLIBS) $(GUI_LDFLAGS) $(GUI_LDLIBS) -o $@
+	$(CC) $^ $(LDFLAGS) $(LDLIBS) $(GUI_LDFLAGS) $(GUI_LDLIBS) $(MALIBS) -o $@
 
 $(BIN)/$(PROJNAME)-%: $(COMMON_OBJECTS) $(BUILD)/%.o | $(BIN)
-	$(CC) $^ $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $^ $(LDFLAGS) $(LDLIBS) $(MALIBS) -o $@
 
 run: $(BIN)/$(PROJNAME)-server
 	./$(notdir $(BIN))/$(PROJNAME)-server
@@ -181,31 +201,32 @@ release:
 	$(MAKE) DEBUG=0 ASAN=0 default examples
 
 $(BIN)/kevue-test-fill-server: | $(BIN)
-	$(CC) -g3 -Iinclude -Ilib $(TESTS)/test_fill_server.c -o $(BIN)/kevue-test-fill-server -DDEBUG -lprofiler -DUSE_TCMALLOC -ltcmalloc
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_fill_server.c -o $(BIN)/kevue-test-fill-server -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
 
 tests: $(BIN)/kevue-test-fill-server  | $(BIN)
-	$(CC) -g3 -fsanitize=thread,undefined -Iinclude -Ilib $(TESTS)/test_crash_threaded_hashmap.c -o $(BIN)/kevue-test-crash-threaded-hashmap -DDEBUG
-	$(CC) -g3 -fsanitize=address,undefined,alignment -fsanitize=bounds -Iinclude -Ilib $(TESTS)/test_request_deserialize.c -o $(BIN)/kevue-test-request-deserialize -DDEBUG
-	$(CC) -g3 -fsanitize=address,undefined,alignment -fsanitize=bounds -Iinclude -Ilib $(TESTS)/test_string.c -o $(BIN)/kevue-test-string -DDEBUG
-	$(CC) -g3 -fsanitize=address,undefined,alignment -fsanitize=bounds -Iinclude -Ilib $(TESTS)/test_get_request.c -o $(BIN)/kevue-test-get-request -DDEBUG
+	$(CC) -g3 -fsanitize=thread,undefined -I$(INCLUDE) -I$(LIB) $(TESTS)/test_crash_threaded_hashmap.c -o $(BIN)/kevue-test-crash-threaded-hashmap -DDEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_request_deserialize.c -o $(BIN)/kevue-test-request-deserialize -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_string.c -o $(BIN)/kevue-test-string -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_get_request.c -o $(BIN)/kevue-test-get-request -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_arena.c -o $(BIN)/kevue-test-arena -DKEVUE_VALGRIND -DDEBUG -DUSE_ARENA
 
 
 $(BIN)/kevue-bench-server: | $(BIN)
-	$(CC) -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_server.c -o $(BIN)/kevue-bench-server -DUSE_TCMALLOC -ltcmalloc
+	$(CC) -O3 -flto -march=native -I$(INCLUDE) -I$(LIB) ./benchmarks/bench_server.c -o $(BIN)/kevue-bench-server $(MAFLAGS) $(MALIBS)
 
 .PHONY: bench-server
 bench-server: $(BIN)/kevue-bench-server  | $(BIN)
 	./$(notdir $(BIN))/kevue-bench-server
 
 $(BIN)/kevue-bench-unix-server: | $(BIN)
-	$(CC) -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_unix_server.c -o $(BIN)/kevue-bench-unix-server -DUSE_TCMALLOC -ltcmalloc
+	$(CC) -O3 -flto -march=native ./benchmarks/bench_unix_server.c -o $(BIN)/kevue-bench-unix-server $(CPPFLAGS) $(LDLIBS) $(MAFLAGS) $(MALIBS)
 
 .PHONY: bench-unix-server
 bench-unix-server: $(BIN)/kevue-bench-unix-server  | $(BIN)
 	./$(notdir $(BIN))/kevue-bench-unix-server
 
 $(BIN)/kevue-bench-hashmap: | $(BIN)
-	$(CC) -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_hashmap.c -o $(BIN)/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc -D__HASHMAP_SINGLE_THREADED
+	$(CC) -O3 -flto -march=native -I$(INCLUDE) -I$(LIB) ./benchmarks/bench_hashmap.c -o $(BIN)/kevue-bench-hashmap -D__HASHMAP_SINGLE_THREADED $(MAFLAGS) $(MALIBS)
 
 .PHONY: bench-hashmap
 bench-hashmap: $(BIN)/kevue-bench-hashmap  | $(BIN)

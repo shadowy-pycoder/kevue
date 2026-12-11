@@ -55,4 +55,7 @@ int main(void)
     kevue_buffer_destroy(resp->val);
     kc->ma->free(resp, kc->ma->ctx);
     kevue_client_destroy(kc);
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+#endif
 }

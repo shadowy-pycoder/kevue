@@ -1820,5 +1820,8 @@ int main()
     ma = kevue_allocator();
 #endif
     run_tests();
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+#endif
     return 0;
 }

@@ -137,7 +137,7 @@ Performed on `13th Gen Intel(R) Core(TM) i7-1355U (12) @ 5.00 GHz` with perfoman
 ### Server
 
 ```bash
-# make release USE_JEMALLOC=0 USE_TCMALLOC=0 ASAN=0 DEBUG=0 USE_MIMALLOC=0 USE_ARENA=1 SINGLE_THREADED_UNIX_SERVER=1 -B
+# make release USE_ARENA=1 SINGLE_THREADED_UNIX_SERVER=1 BENCHMARK=1 -B
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_unix_server.c -o ./bin/kevue-bench-unix-server -DUSE_ARENA
 Inserting 10485760 items...
@@ -155,7 +155,7 @@ Counting 10485760 entries takes: 0.000261421s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 43.141265312s (243056.39 req/sec)
 
-# make release -B SINGLE_THREADED_UNIX_SERVER=1
+# make release USE_TCMALLOC=1 SINGLE_THREADED_UNIX_SERVER=1 BENCHMARK=1 -B
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_unix_server.c -o ./bin/kevue-bench-unix-server -DUSE_TCMALLOC -ltcmalloc
 Inserting 10485760 items...
@@ -173,7 +173,7 @@ Counting 10485760 entries takes: 0.000032281s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 45.741002854s (229242.02 req/sec)
 
-# make release -B
+# make release USE_TCMALLOC=1 BENCHMARK=1 -B
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_server.c -o ./bin/kevue-bench-server -DUSE_TCMALLOC -ltcmalloc
 ./bin/kevue-bench-server
@@ -192,7 +192,7 @@ Counting 10485760 entries takes: 0.000144120s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 100.566388810s (104267.04 req/sec)
 
-# make USE_JEMALLOC=1 USE_TCMALLOC=0 ASAN=0 DEBUG=0
+# make release USE_JEMALLOC=1 BENCHMARK=1 -B
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_server.c -o ./bin/kevue-bench-server -DUSE_JEMALLOC -ljemalloc
 ./bin/kevue-bench-server
@@ -211,7 +211,7 @@ Counting 10485760 entries takes: 0.000050001s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 105.305730330s (99574.45 req/sec)
 
-# make USE_JEMALLOC=0 USE_TCMALLOC=0 ASAN=0 DEBUG=0
+# make release USE_MALLOC=1 BENCHMARK=1 -B
 # make run
 # clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_server.c -o ./bin/kevue-bench-server
 ./bin/kevue-bench-server
@@ -251,7 +251,7 @@ Counting 10485760 entries takes: 0.000000016s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 0.873217436s (12008188.99 op/sec 83 ns/op)
 
-# clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc
+# clang -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc
 taskset -c 0 ./bin/kevue-bench-hashmap
 Inserting 10485760 items...
 Inserting 10485760 items takes: 1.966471830s (5332270.64 op/sec 187 ns/op)
@@ -268,7 +268,7 @@ Counting 10485760 entries takes: 0.000000214s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 1.568036623s (6687190.75 op/sec 149 ns/op)
 
-# clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc -D__HASHMAP_SINGLE_THREADED
+# clang -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc -D__HASHMAP_SINGLE_THREADED
 taskset -c 0 ./bin/kevue-bench-hashmap
 Inserting 10485760 items...
 Inserting 10485760 items takes: 1.542429654s (6798209.55 op/sec 147 ns/op)
@@ -285,7 +285,7 @@ Counting 10485760 entries takes: 0.000000027s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 1.250820704s (8383103.96 op/sec 119 ns/op)
 
-# clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_JEMALLOC -ljemalloc -D__HASHMAP_SINGLE_THREADED
+# clang -O3 -flto -march=native -Iinclude -Ilib ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_JEMALLOC -ljemalloc -D__HASHMAP_SINGLE_THREADED
 taskset -c 0 ./bin/kevue-bench-hashmap
 Inserting 10485760 items...
 Inserting 10485760 items takes: 1.604222289s (6536351.02 op/sec 152 ns/op)
@@ -301,7 +301,6 @@ Counting 10485760 entries...
 Counting 10485760 entries takes: 0.000000027s
 Deleting 10485760 items...
 Deleting 10485760 items takes: 1.143722737s (9168096.13 op/sec 109 ns/op)
-
 ```
 
 ## TODO
@@ -311,7 +310,7 @@ Deleting 10485760 items takes: 1.143722737s (9168096.13 op/sec 109 ns/op)
 - [x] Add comments and documentation
 - [x] Add installation script
 - [x] Add tests and benchmarks
-- [ ] Add arena memory allocator
+- [x] Add arena memory allocator
 - [ ] Add `io_uring` backend for server
 - [ ] Load/save from persistent storage
 - [ ] Add more commands, `HSET`, `HGET` and the like

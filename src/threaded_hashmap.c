@@ -52,6 +52,9 @@
 #define mutex_destroy(l)          pthread_mutex_destroy((l))
 #endif
 
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+_Static_assert(HASHMAP_MAX_ITEMS_PER_QUERY >= 0, "HASHMAP_MAX_ITEMS_PER_QUERY must be greater than or equal to 0");
+#endif
 _Static_assert(is_pow2(HASHMAP_BUCKET_INITIAL_COUNT), "HASHMAP_BUCKET_INITIAL_COUNT must be a power of two");
 _Static_assert(is_pow2(HASHMAP_BUCKET_MAX_COUNT), "HASHMAP_BUCKET_MAX_COUNT must be a power of two");
 _Static_assert(is_pow2_or_0(HASHMAP_BUCKET_LOCK_COUNT), "HASHMAP_BUCKET_LOCK_COUNT must be a power of two");
@@ -367,6 +370,9 @@ static u64 kevue__hm_threaded_len(HashMap *hm)
 
 static bool kevue__hm_threaded_items(HashMap *hm, Buffer *buf)
 {
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    return kevue__hm_threaded_items_n(hm, buf, HASHMAP_MAX_ITEMS_PER_QUERY);
+#else
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
     mutex_lock(&resize_lock.m);
@@ -392,6 +398,7 @@ static bool kevue__hm_threaded_items(HashMap *hm, Buffer *buf)
     }
     mutex_unlock(&resize_lock.m);
     return true;
+#endif
 }
 
 static bool kevue__hm_threaded_items_n(HashMap *hm, Buffer *buf, u64 n)
@@ -404,6 +411,9 @@ static bool kevue__hm_threaded_items_n(HashMap *hm, Buffer *buf, u64 n)
         mutex_lock(&bucket_locks[lock].m);
         mutex_unlock(&bucket_locks[lock].m);
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    n = min(n, HASHMAP_MAX_ITEMS_PER_QUERY);
+#endif
     n = min(n, hm_internal->slots_taken);
     u64 items_found = 0;
     kevue_buffer_grow(buf, BUF_SIZE);
@@ -446,6 +456,9 @@ static bool kevue__hm_threaded_items_offset(HashMap *hm, Buffer *buf, u64 offset
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    u64 items_found = 0;
+#endif
     for (u64 bucket = offset; bucket < limit; bucket++) {
         if (hm_internal->buckets[bucket].len == 0) continue;
         kevue_dyna_foreach(&hm_internal->buckets[bucket], entry_ptr)
@@ -457,14 +470,24 @@ static bool kevue__hm_threaded_items_offset(HashMap *hm, Buffer *buf, u64 offset
             kevue_buffer_append(buf, entry->data, key_len);
             kevue_buffer_append(buf, &val_len, sizeof(val_len));
             kevue_buffer_append(buf, entry->data + key_len, val_len);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+            items_found++;
+            if (items_found == HASHMAP_MAX_ITEMS_PER_QUERY) goto early;
+#endif
         }
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+early:
+#endif
     mutex_unlock(&resize_lock.m);
     return true;
 }
 
 static bool kevue__hm_threaded_keys(HashMap *hm, Buffer *buf)
 {
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    return kevue__hm_threaded_keys_n(hm, buf, HASHMAP_MAX_ITEMS_PER_QUERY);
+#else
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
     mutex_lock(&resize_lock.m);
@@ -486,6 +509,7 @@ static bool kevue__hm_threaded_keys(HashMap *hm, Buffer *buf)
     }
     mutex_unlock(&resize_lock.m);
     return true;
+#endif
 }
 
 static bool kevue__hm_threaded_keys_n(HashMap *hm, Buffer *buf, u64 n)
@@ -498,6 +522,9 @@ static bool kevue__hm_threaded_keys_n(HashMap *hm, Buffer *buf, u64 n)
         mutex_lock(&bucket_locks[lock].m);
         mutex_unlock(&bucket_locks[lock].m);
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    n = min(n, HASHMAP_MAX_ITEMS_PER_QUERY);
+#endif
     n = min(n, hm_internal->slots_taken);
     u64 keys_found = 0;
     kevue_buffer_grow(buf, BUF_SIZE);
@@ -537,6 +564,9 @@ static bool kevue__hm_threaded_keys_offset(HashMap *hm, Buffer *buf, u64 offset,
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    u64 keys_found = 0;
+#endif
     for (u64 bucket = offset; bucket < limit; bucket++) {
         if (hm_internal->buckets[bucket].len == 0) continue;
         kevue_dyna_foreach(&hm_internal->buckets[bucket], entry_ptr)
@@ -545,15 +575,24 @@ static bool kevue__hm_threaded_keys_offset(HashMap *hm, Buffer *buf, u64 offset,
             u64    key_len = (u64)entry->key_len;
             kevue_buffer_append(buf, &key_len, sizeof(key_len));
             kevue_buffer_append(buf, entry->data, key_len);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+            keys_found++;
+            if (keys_found == HASHMAP_MAX_ITEMS_PER_QUERY) goto early;
+#endif
         }
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+early:
+#endif
     mutex_unlock(&resize_lock.m);
     return true;
 }
 
 static bool kevue__hm_threaded_values(HashMap *hm, Buffer *buf)
 {
-
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    return kevue__hm_threaded_values_n(hm, buf, HASHMAP_MAX_ITEMS_PER_QUERY);
+#else
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
     mutex_lock(&resize_lock.m);
@@ -576,11 +615,11 @@ static bool kevue__hm_threaded_values(HashMap *hm, Buffer *buf)
     }
     mutex_unlock(&resize_lock.m);
     return true;
+#endif
 }
 
 static bool kevue__hm_threaded_values_n(HashMap *hm, Buffer *buf, u64 n)
 {
-
     if (hm == NULL || hm->internal == NULL) return false;
     HashMapThreaded *hm_internal = (HashMapThreaded *)hm->internal;
     mutex_lock(&resize_lock.m);
@@ -588,6 +627,9 @@ static bool kevue__hm_threaded_values_n(HashMap *hm, Buffer *buf, u64 n)
         mutex_lock(&bucket_locks[lock].m);
         mutex_unlock(&bucket_locks[lock].m);
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    n = min(n, HASHMAP_MAX_ITEMS_PER_QUERY);
+#endif
     n = min(n, hm_internal->slots_taken);
     u64 values_found = 0;
     kevue_buffer_grow(buf, BUF_SIZE);
@@ -628,6 +670,9 @@ static bool kevue__hm_threaded_values_offset(HashMap *hm, Buffer *buf, u64 offse
     }
     kevue_buffer_grow(buf, BUF_SIZE);
     kevue_buffer_reset(buf);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+    u64 values_found = 0;
+#endif
     for (u64 bucket = offset; bucket < limit; bucket++) {
         if (hm_internal->buckets[bucket].len == 0) continue;
         kevue_dyna_foreach(&hm_internal->buckets[bucket], entry_ptr)
@@ -637,8 +682,15 @@ static bool kevue__hm_threaded_values_offset(HashMap *hm, Buffer *buf, u64 offse
             u64    val_len = (u64)entry->val_len;
             kevue_buffer_append(buf, &val_len, sizeof(val_len));
             kevue_buffer_append(buf, entry->data + key_len, val_len);
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+            values_found++;
+            if (values_found == HASHMAP_MAX_ITEMS_PER_QUERY) goto early;
+#endif
         }
     }
+#ifdef HASHMAP_MAX_ITEMS_PER_QUERY
+early:
+#endif
     mutex_unlock(&resize_lock.m);
     return true;
 }

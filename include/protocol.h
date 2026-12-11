@@ -107,9 +107,15 @@ typedef struct KevueRequest {
     u8           cmd_len;
     KevueCommand cmd;
     u16          key_len;
-    const u8    *key;
-    u16          val_len;
-    const u8    *val;
+    union {
+        const u8 *ptr;
+        u64       num;
+    } key;
+    u16 val_len;
+    union {
+        const u8 *ptr;
+        u64       num;
+    } val;
 } KevueRequest;
 
 typedef struct KevueResponse {

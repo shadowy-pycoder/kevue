@@ -32,15 +32,26 @@
 /**
  * @brief Initialize a dynamic array.
  */
-#define kevue_dyna_init(dyna, capacity)                                             \
-    do {                                                                            \
-        if ((dyna) != NULL) {                                                       \
-            memset((dyna), 0, sizeof(*(dyna)));                                     \
-            KevueAllocator *_ma = kevue_allocator();                                \
-            (dyna)->ptr = _ma->malloc((capacity) * sizeof(*(dyna)->ptr), _ma->ctx); \
-            assert((dyna)->ptr != NULL);                                            \
-            (dyna)->cap = (capacity);                                               \
-        }                                                                           \
+#define kevue_dyna_init(_ma, dyna, capacity)                                                                              \
+    do {                                                                                                                  \
+        if ((dyna) != NULL) {                                                                                             \
+            memset((dyna), 0, sizeof(*(dyna)));                                                                           \
+            (dyna)->ptr = (_ma)->malloc((capacity) * sizeof(*(dyna)->ptr), kevue_expr_alignof(*(dyna)->ptr), (_ma)->ctx); \
+            assert((dyna)->ptr != NULL);                                                                                  \
+            (dyna)->cap = (capacity);                                                                                     \
+        }                                                                                                                 \
+    } while (0)
+
+#define kevue_dyna_reserve(_ma, dyna, _reserve_cap)                                                \
+    do {                                                                                           \
+        if ((dyna)->cap == 0) (dyna)->cap = KEVUE_INIT_CAP;                                        \
+        u64 initial_cap = (dyna)->cap;                                                             \
+        while ((dyna)->cap < _reserve_cap) (dyna)->cap *= 2;                                       \
+        if ((dyna)->ptr == NULL || (dyna)->cap > initial_cap) {                                    \
+            (dyna)->ptr = (_ma)->realloc((dyna)->ptr, (dyna)->cap * sizeof(*(dyna)->ptr),          \
+                initial_cap * sizeof(*(dyna)->ptr), kevue_expr_alignof(*(dyna)->ptr), (_ma)->ctx); \
+            assert((dyna)->ptr != NULL);                                                           \
+        }                                                                                          \
     } while (0)
 
 /**
@@ -48,11 +59,10 @@
  *
  * @pre Dynamic array must be initialized.
  */
-#define kevue_dyna_deinit(dyna)                      \
+#define kevue_dyna_deinit(_ma, dyna)                 \
     do {                                             \
         if ((dyna) != NULL && (dyna)->ptr != NULL) { \
-            KevueAllocator *_ma = kevue_allocator(); \
-            _ma->free((dyna)->ptr, _ma->ctx);        \
+            (_ma)->free((dyna)->ptr, (_ma)->ctx);    \
             (dyna)->ptr = NULL;                      \
         }                                            \
     } while (0)
@@ -64,19 +74,28 @@
  *
  * Credits to https://github.com/tsoding/nob.h
  */
-#define kevue_dyna_append(dyna, item)                                                                  \
-    do {                                                                                               \
-        if ((dyna) != NULL) {                                                                          \
-            if ((dyna)->cap == 0) (dyna)->cap = KEVUE_INIT_CAP;                                        \
-            u64             initial_cap = (dyna)->cap;                                                 \
-            KevueAllocator *_ma = kevue_allocator();                                                   \
-            while ((dyna)->cap < (dyna)->len + 1) (dyna)->cap *= 2;                                    \
-            if ((dyna)->ptr == NULL || (dyna)->cap > initial_cap) {                                    \
-                (dyna)->ptr = _ma->realloc((dyna)->ptr, (dyna)->cap * sizeof(*(dyna)->ptr), _ma->ctx); \
-                assert((dyna)->ptr != NULL);                                                           \
-            }                                                                                          \
-            (dyna)->ptr[(dyna)->len++] = (item);                                                       \
-        }                                                                                              \
+#define kevue_dyna_append(_ma, dyna, item)                  \
+    do {                                                    \
+        if ((dyna) != NULL) {                               \
+            kevue_dyna_reserve(_ma, dyna, (dyna)->len + 1); \
+            (dyna)->ptr[(dyna)->len++] = (item);            \
+        }                                                   \
+    } while (0)
+
+/**
+ * @brief Append new items to dynamic array.
+ *
+ * @pre Dynamic array must be initialized.
+ *
+ * Credits to https://github.com/tsoding/nob.h
+ */
+#define kevue_dyna_extend(_ma, dyna, _items, _items_count)                                      \
+    do {                                                                                        \
+        if ((dyna) != NULL) {                                                                   \
+            kevue_dyna_reserve(_ma, dyna, (dyna)->len + (_items_count));                        \
+            memcpy((dyna)->ptr + (dyna)->len, (_items), (_items_count) * sizeof(*(dyna)->ptr)); \
+            (dyna)->len += (_items_count);                                                      \
+        }                                                                                       \
     } while (0)
 
 /**
@@ -94,6 +113,15 @@
             (dyna)->ptr[index_to_remove] = (dyna)->ptr[--(dyna)->len]; \
         }                                                              \
     } while (0)
+
+/**
+ * @brief Remove and return last item from dynamic array.
+ *
+ * @pre Dynamic array must be initialized.
+ * @note Caller must ensure array length is greater than 0.
+ */
+
+#define kevue_dyna_pop(dyna) (dyna)->ptr[assert((dyna)->len > 0), --(dyna)->len]
 
 #if defined(__GNUC__) || defined(__clang__)
 #if __clang__
@@ -120,14 +148,30 @@
  *
  * @pre Dynamic array must be initialized.
  */
-#define kevue_dyna_grow(dyna, n)                                                               \
-    do {                                                                                       \
-        if ((dyna) != NULL) {                                                                  \
-            KevueAllocator *_ma = kevue_allocator();                                           \
-            if ((dyna)->ptr == NULL || (dyna)->cap < (n)) {                                    \
-                (dyna)->ptr = _ma->realloc((dyna)->ptr, (n) * sizeof(*(dyna)->ptr), _ma->ctx); \
-                assert((dyna)->ptr != NULL);                                                   \
-                (dyna)->cap = (n);                                                             \
-            }                                                                                  \
-        }                                                                                      \
+#define kevue_dyna_grow(_ma, dyna, n)                                                                  \
+    do {                                                                                               \
+        if ((dyna) != NULL) {                                                                          \
+            if ((dyna)->ptr == NULL || (dyna)->cap < (n)) {                                            \
+                (dyna)->ptr = (_ma)->realloc((dyna)->ptr, (n) * sizeof(*(dyna)->ptr),                  \
+                    (dyna)->cap * sizeof(*(dyna)->ptr), kevue_expr_alignof(*(dyna)->ptr), (_ma)->ctx); \
+                assert((dyna)->ptr != NULL);                                                           \
+                (dyna)->cap = (n);                                                                     \
+            }                                                                                          \
+        }                                                                                              \
+    } while (0)
+
+/**
+ * @brief Increase dynamic array capacity by @p n items.
+ *
+ * @pre Dynamic array must be initialized.
+ */
+#define kevue_dyna_expand(_ma, dyna, n)                                                            \
+    do {                                                                                           \
+        if ((dyna) != NULL) {                                                                      \
+            u64 initial_cap = (dyna)->cap;                                                         \
+            (dyna)->cap += n;                                                                      \
+            (dyna)->ptr = (_ma)->realloc((dyna)->ptr, (dyna)->cap * sizeof(*(dyna)->ptr),          \
+                initial_cap * sizeof(*(dyna)->ptr), kevue_expr_alignof(*(dyna)->ptr), (_ma)->ctx); \
+            assert((dyna)->ptr != NULL);                                                           \
+        }                                                                                          \
     } while (0)

@@ -21,6 +21,7 @@
 
 #include <netinet/in.h>
 
+#include <allocator.h>
 #include <protocol.h>
 
 typedef struct KevueClient KevueClient;
@@ -38,11 +39,12 @@ typedef struct KevueClientConfig {
  *
  * Memory is allocated using kevue allocator.
  *
+ * @param ma    Allocator to use for memory management.
  * @param conf  Client config
  *
  * @return Pointer to a newly created client, or NULL on failure.
  */
-KevueClient *kevue_client_create(KevueClientConfig *conf);
+KevueClient *kevue_client_create(KevueAllocator *ma, KevueClientConfig *conf);
 
 /**
  * @brief Destroys a kevue client instance.
@@ -186,6 +188,41 @@ bool kevue_client_count(KevueClient *kc, KevueResponse *resp);
 bool kevue_client_items(KevueClient *kc, KevueResponse *resp);
 
 /**
+ * @brief Retrieves n stored items.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc    Client instance.
+ * @param resp  Response structure to populate.
+ * @param n     The number of items.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_items_n(KevueClient *kc, KevueResponse *resp, u64 n);
+
+/**
+ * @brief Retrieves @p limit stored items starting from @p offset.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc     Client instance.
+ * @param resp   Response structure to populate.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of items.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_items_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit);
+
+/**
  * @brief Retrieves all keys.
  *
  * Sends a KEYS command to the server and stores the response
@@ -202,6 +239,41 @@ bool kevue_client_items(KevueClient *kc, KevueResponse *resp);
 bool kevue_client_keys(KevueClient *kc, KevueResponse *resp);
 
 /**
+ * @brief Retrieves n stored keys.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc    Client instance.
+ * @param resp  Response structure to populate.
+ * @param n     The number of keys.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_keys_n(KevueClient *kc, KevueResponse *resp, u64 n);
+
+/**
+ * @brief Retrieves @p limit stored keys starting from @p offset.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc     Client instance.
+ * @param resp   Response structure to populate.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of keys.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_keys_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit);
+
+/**
  * @brief Retrieves all values.
  *
  * Sends a VALUES command to the server and stores the response
@@ -216,3 +288,38 @@ bool kevue_client_keys(KevueClient *kc, KevueResponse *resp);
  * @note In case of false result, caller may want to check @p resp error code for failure reason.
  */
 bool kevue_client_values(KevueClient *kc, KevueResponse *resp);
+
+/**
+ * @brief Retrieves n stored values.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc    Client instance.
+ * @param resp  Response structure to populate.
+ * @param n     The number of values.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_values_n(KevueClient *kc, KevueResponse *resp, u64 n);
+
+/**
+ * @brief Retrieves @p limit stored values starting from @p offset.
+ *
+ * Sends an ITEMS command to the server and stores the response
+ * in @p resp.
+ *
+ * @param kc     Client instance.
+ * @param resp   Response structure to populate.
+ * @param offset The offset to start from.
+ * @param limit  The maximum number of values.
+ *
+ * @return true on successful request execution, false on failure.
+ *
+ * @note The response payload contains a serialized list of key-value pairs.
+ * @note In case of false result, caller may want to check @p resp error code for failure reason.
+ */
+bool kevue_client_values_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit);

@@ -18,15 +18,7 @@
 #include "../src/client.c"
 #include "../src/common.c"
 #include "../src/protocol.c"
-
-#if defined(USE_TCMALLOC) && defined(USE_JEMALLOC)
-#error "You can define only one memory allocator at a time"
-#endif
-#if defined(USE_TCMALLOC)
-#include "../src/tcmalloc_allocator.c"
-#elif defined(USE_JEMALLOC)
-#include "../src/jemalloc_allocator.c"
-#endif
+#include "bench_common.h"
 
 #define NUM_ENTRIES (1024 * 1024 * 10UL)
 
@@ -43,13 +35,18 @@ int main(void)
 {
     KevueClientConfig conf = { 0 };
     conf.unix_path = (u8 *)KEVUE_UNIX_SOCK_PATH;
-    KevueClient *kc = kevue_client_create(&conf);
-    if (kc == NULL) exit(EXIT_FAILURE);
+#if defined(USE_ARENA)
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator *ma = &arena_ma;
+#else
     KevueAllocator *ma = kevue_allocator();
-    KevueResponse  *resp = (KevueResponse *)ma->malloc(sizeof(*resp), ma->ctx);
+#endif
+    KevueClient *kc = kevue_client_create(ma, &conf);
+    if (kc == NULL) exit(EXIT_FAILURE);
+    KevueResponse *resp = (KevueResponse *)kc->ma->malloc(sizeof(*resp), kevue_alignof(KevueResponse), kc->ma->ctx);
     if (!kevue_client_hello(kc, resp)) {
         printf("%s\n", kevue_error_code_to_string[resp->err_code]);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -70,7 +67,7 @@ int main(void)
     u64 finish = nsec_now();
     if (op_failed) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -93,7 +90,7 @@ int main(void)
     finish = nsec_now();
     if (op_failed) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -105,7 +102,7 @@ int main(void)
     start = nsec_now();
     if (!kevue_client_items(kc, resp)) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -115,7 +112,7 @@ int main(void)
     start = nsec_now();
     if (!kevue_client_keys(kc, resp)) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -125,7 +122,7 @@ int main(void)
     start = nsec_now();
     if (!kevue_client_values(kc, resp)) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -135,7 +132,7 @@ int main(void)
     start = nsec_now();
     if (!kevue_client_count(kc, resp)) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -156,7 +153,7 @@ int main(void)
     finish = nsec_now();
     if (op_failed) {
         kevue_buffer_destroy(resp->val);
-        ma->free(resp, ma->ctx);
+        kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -165,7 +162,7 @@ int main(void)
     req_sec = NUM_ENTRIES / elapsed_sec;
     printf("Deleting %zu items takes: %.9fs (%.2f req/sec)\n", NUM_ENTRIES, elapsed_sec, req_sec);
     kevue_buffer_destroy(resp->val);
-    ma->free(resp, ma->ctx);
+    kc->ma->free(resp, kc->ma->ctx);
     kevue_client_destroy(kc);
     return 0;
 }

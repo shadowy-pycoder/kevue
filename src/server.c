@@ -44,6 +44,7 @@
 #include <allocator.h>
 #include <buffer.h>
 #include <common.h>
+#include <dyna.h>
 #include <protocol.h>
 #include <server.h>
 #include <threaded_hashmap.h> // TODO: guard by macro
@@ -75,30 +76,40 @@
 #define KEVUE_UNIX_SERVER_WORKERS 1
 #endif
 
+#ifndef KEVUE_CONNECTION_POOL_CHUNK_SIZE
+#define KEVUE_CONNECTION_POOL_CHUNK_SIZE 128U
+#endif
+
 _Static_assert(KEVUE_TCP_SERVER_WORKERS >= 0, "KEVUE_TCP_SERVER_WORKERS must be greater than or equal to 0");
 _Static_assert(KEVUE_UNIX_SERVER_WORKERS >= 0 && KEVUE_UNIX_SERVER_WORKERS <= 1, "KEVUE_UNIX_SERVER_WORKERS must be either 0 or 1");
 _Static_assert(KEVUE_TCP_SERVER_WORKERS + KEVUE_UNIX_SERVER_WORKERS > 0, "KEVUE_TCP_SERVER_WORKERS + KEVUE_UNIX_SERVER_WORKERS must be greater than 0");
+_Static_assert(is_pow2(KEVUE_CONNECTION_POOL_CHUNK_SIZE), "KEVUE_CONNECTION_POOL_CHUNK_SIZE must be a power of two");
 
 #define MAX_EVENTS    500
 #define EPOLL_TIMEOUT (30 * 1000)
+
+static pthread_barrier_t start_barrier;
 
 bool shutting_down = false;
 
 typedef struct sockaddr_storage SockAddr;
 typedef struct Address          Address;
 typedef struct Socket           Socket;
-typedef struct KevueConnection  KevueConnection;
+typedef struct Connection       Connection;
+typedef struct ConnectionPool   ConnectionPool;
 
 struct KevueServer {
-    const u8  *host;
-    const u8  *port;
-    const u8  *unix_path;
-    int        tcp_workers;
-    int        unix_workers;
-    int       *fds;
-    pthread_t *threads;
-    int        efd;
-    HashMap   *hm;
+    const u8       *host;
+    const u8       *port;
+    const u8       *unix_path;
+    int             tcp_workers;
+    int             unix_workers;
+    int            *fds;
+    pthread_t      *threads;
+    int             efd;
+    HashMap        *hm;
+    ConnectionPool *pool;
+    KevueAllocator *ma;
 };
 
 struct Address {
@@ -107,26 +118,56 @@ struct Address {
 };
 
 struct Socket {
-    int              fd;
-    KevueConnection *c;
+    int         fd;
+    Connection *c;
 };
 
-struct KevueConnection {
+struct Connection {
     Socket  *sock;
-    bool     closed;
-    Address  addr;
+    Address *addr;
     Buffer  *rbuf;
     Buffer  *wbuf;
-    HashMap *hm;
     Buffer  *hmbuf;
+    u64      id;
     bool     handshake_done;
-};
+    bool     closed;
+} KEVUE_ATTR_ALIGN(64);
+
+#if defined(USE_ARENA)
+_Static_assert(sizeof(Connection) == 64, "");
+_Static_assert(kevue_alignof(Connection) == 64, "");
+#endif
 
 typedef struct EpollServerArgs {
-    int     *ssock;
-    int     *esock;
-    HashMap *hm;
+    int            *ssock;
+    int            *esock;
+    HashMap        *hm;
+    ConnectionPool *pool;
+    KevueAllocator *ma;
 } EpollServerArgs;
+
+typedef struct ConnList {
+    Connection **ptr;
+    u64          len;
+    u64          cap;
+} ConnList;
+
+typedef struct FreeConnList {
+    u64 *ptr;
+    u64  len;
+    u64  cap;
+} FreeConnList;
+
+struct ConnectionPool {
+    ConnList        conn_list;
+    FreeConnList    free_list;
+    u64             chunk_size;
+    KevueAllocator *ma;
+#ifdef TRACE
+    u64 chunks_alloced, peak_conn_count;
+    u64 num_gets, num_puts;
+#endif
+};
 
 static int kevue__setnonblocking(int fd);
 static int kevue__epoll_add(int epfd, Socket *sock, u32 events);
@@ -134,18 +175,163 @@ static int kevue__epoll_del(int epfd, Socket *sock);
 static void *kevue__handle_server_epoll(void *args);
 static int kevue__create_server_sock(u8 *host, u8 *port, u64 recv_buf_size, u64 send_buf_size, bool check);
 static int kevue__create_server_unix_sock(u8 *path, u64 recv_buf_size, u64 send_buf_size);
-static bool kevue__connection_new(KevueConnection *c, int sock, SockAddr addr, HashMap *hm, KevueAllocator *ma);
-static void kevue__connection_destroy(KevueConnection *c, KevueAllocator *ma);
-static bool kevue__setup_connection(int epfd, int sock, SockAddr addr, HashMap *hm, KevueAllocator *ma);
-static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueRequest *req, KevueResponse *resp, HashMap *hm, Buffer *hmbuf);
-static void kevue__dispatch_client_events(Socket *sock, u32 events, bool closing);
-static bool kevue__handle_read(KevueConnection *c);
-static bool kevue__handle_read_exactly(KevueConnection *c, u64 n);
-static bool kevue__handle_write(KevueConnection *c);
-static void kevue__connection_cleanup(int epfd, Socket *sock, struct epoll_event *events, int idx, int nready, KevueAllocator *ma);
+static bool kevue__connection_new(KevueAllocator *ma, Connection *c, u64 id);
+static bool kevue__connection_init(Connection *c, int sock, SockAddr addr);
+static void kevue__connection_cleanup(ConnectionPool *pool, int epfd, Socket *sock, struct epoll_event *events, int idx, int nready);
+static void kevue__connection_close(Connection *c);
+static void kevue__connection_destroy(KevueAllocator *ma, Connection *c);
+static bool kevue__connection_setup(ConnectionPool *pool, int epfd, int sock, SockAddr addr);
+static ConnectionPool *kevue__connection_pool_create(KevueAllocator *ma);
+static void kevue__connection_pool_destroy(ConnectionPool *pool);
+static Connection *kevue__connection_pool_get(ConnectionPool *pool);
+static bool kevue__connection_pool_put(ConnectionPool *pool, Connection *c);
+static void kevue__response_populate_from_hashmap(Connection *c, KevueRequest *req, KevueResponse *resp, HashMap *hm, Buffer *hmbuf);
+static void kevue__dispatch_client_events(Socket *sock, u32 events, HashMap *hm, bool closing);
+static bool kevue__handle_read(Connection *c);
+static bool kevue__handle_read_exactly(Connection *c, u64 n);
+static bool kevue__handle_write(Connection *c);
 static void kevue__signal_handler(int sig);
 static void kevue__usage(FILE *stream);
 static void kevue__info(FILE *stream);
+
+static ConnectionPool *kevue__connection_pool_create(KevueAllocator *ma)
+{
+    ConnectionPool *pool = ma->malloc(sizeof(*pool), kevue_alignof(ConnectionPool), ma->ctx);
+    if (pool == NULL) return NULL;
+    memset(pool, 0, sizeof(*pool));
+    pool->chunk_size = KEVUE_CONNECTION_POOL_CHUNK_SIZE;
+    u64 chunk_size = pool->chunk_size;
+
+    Connection *conns = (Connection *)ma->malloc(chunk_size * sizeof(*conns), kevue_alignof(Connection), ma->ctx);
+    if (conns == NULL) {
+        print_err(generate_timestamp(), "Allocating memory for pool connections failed");
+        ma->free(pool, ma->ctx);
+        return NULL;
+    }
+    for (u64 i = 0; i < chunk_size; i++) {
+        if (!kevue__connection_new(ma, &conns[i], i)) {
+            print_err(generate_timestamp(), "Allocating memory for connection failed");
+            /* leak conn allocations */
+            ma->free(conns, ma->ctx);
+            ma->free(pool, ma->ctx);
+            return NULL;
+        }
+    }
+    kevue_dyna_init(ma, &pool->conn_list, chunk_size);
+    if (pool->conn_list.ptr == NULL) {
+        print_err(generate_timestamp(), "Allocating memory for pool connections list failed");
+        for (u64 i = 0; i < chunk_size; i++) {
+            kevue__connection_destroy(ma, &conns[i]);
+        }
+        ma->free(conns, ma->ctx);
+        ma->free(pool, ma->ctx);
+        return NULL;
+    }
+    Connection **dst = pool->conn_list.ptr + pool->conn_list.len;
+    for (u64 i = 0; i < chunk_size; i++) dst[i] = &conns[i];
+    pool->conn_list.len += chunk_size;
+
+#ifdef TRACE
+    pool->chunks_alloced += 1;
+#endif
+
+    kevue_dyna_init(ma, &pool->free_list, chunk_size);
+    if (pool->conn_list.ptr == NULL) {
+        print_err(generate_timestamp(), "Allocating memory for free connections list failed");
+        kevue_dyna_deinit(ma, &pool->conn_list);
+        for (u64 i = 0; i < chunk_size; i++) {
+            kevue__connection_destroy(ma, &conns[i]);
+        }
+        ma->free(conns, ma->ctx);
+        ma->free(pool, ma->ctx);
+        return NULL;
+    }
+    u64 *fl_ptr = pool->free_list.ptr;
+    for (u64 i = 0; i < chunk_size; i++) fl_ptr[i] = i;
+    pool->free_list.len = chunk_size;
+    pool->ma = ma;
+    return pool;
+}
+
+static void kevue__connection_pool_destroy(ConnectionPool *pool)
+{
+    if (pool == NULL) return;
+#ifdef TRACE
+    print_trace(generate_timestamp());
+    print_expr_val("%p", (void *)pool);
+    print_expr_val("%zu", pool->chunks_alloced);
+    print_expr_val("%zu", pool->peak_conn_count);
+    print_expr_val("%zu", pool->num_gets);
+    print_expr_val("%zu", pool->num_puts);
+#endif
+    kevue_dyna_foreach(&pool->conn_list, conn_ptr)
+    {
+        Connection *c = *conn_ptr;
+        kevue__connection_destroy(pool->ma, c);
+    }
+    // NOTE: each chunk_size idx contains valid pointer for dealloc
+    for (u64 i = 0; i < pool->conn_list.len; i += pool->chunk_size) {
+        pool->ma->free(pool->conn_list.ptr[i], pool->ma->ctx);
+    }
+    kevue_dyna_deinit(pool->ma, &pool->free_list);
+    kevue_dyna_deinit(pool->ma, &pool->conn_list);
+    pool->ma->free(pool, pool->ma->ctx);
+}
+
+static Connection *kevue__connection_pool_get(ConnectionPool *pool)
+{
+    if (pool == NULL) return NULL;
+    if (pool->free_list.len > 0) {
+        u64 cidx = kevue_dyna_pop(&pool->free_list);
+#ifdef TRACE
+        pool->peak_conn_count = max(pool->peak_conn_count, pool->conn_list.len - pool->free_list.len);
+        pool->num_gets += 1;
+#endif
+        return pool->conn_list.ptr[cidx];
+    }
+    u64 chunk_size = pool->chunk_size;
+    kevue_dyna_expand(pool->ma, &pool->conn_list, chunk_size);
+    Connection *conns = (Connection *)pool->ma->malloc(chunk_size * sizeof(*conns), kevue_alignof(Connection), pool->ma->ctx);
+    if (conns == NULL) {
+        print_err(generate_timestamp(), "Allocating memory for pool connections failed");
+        return NULL;
+    }
+    u64 last_idx = pool->conn_list.len;
+    for (u64 i = 0; i < chunk_size; i++) {
+        if (!kevue__connection_new(pool->ma, &conns[i], i + last_idx)) {
+            print_err(generate_timestamp(), "Allocating memory for connection failed");
+            pool->ma->free(conns, pool->ma->ctx);
+            return NULL;
+        }
+    }
+    Connection **dst = pool->conn_list.ptr + pool->conn_list.len;
+    for (u64 i = 0; i < chunk_size; i++) dst[i] = &conns[i];
+    pool->conn_list.len += chunk_size;
+
+    kevue_dyna_expand(pool->ma, &pool->free_list, chunk_size);
+    u64 *fl_ptr = pool->free_list.ptr;
+    for (u64 i = 0; i < chunk_size; i++) fl_ptr[i] = i + last_idx;
+    pool->free_list.len += chunk_size;
+
+    u64 cidx = kevue_dyna_pop(&pool->free_list);
+#ifdef TRACE
+    pool->chunks_alloced += 1;
+    pool->peak_conn_count = max(pool->peak_conn_count, pool->conn_list.len - pool->free_list.len);
+    pool->num_gets += 1;
+#endif
+    return pool->conn_list.ptr[cidx];
+}
+
+static bool kevue__connection_pool_put(ConnectionPool *pool, Connection *c)
+{
+    if (pool == NULL || c == NULL) return false;
+    if (c->id >= pool->conn_list.len) return false;
+#ifdef TRACE
+    pool->num_puts += 1;
+#endif
+    kevue_dyna_append(pool->ma, &pool->free_list, c->id);
+    return true;
+}
 
 static int kevue__setnonblocking(int fd)
 {
@@ -163,8 +349,23 @@ static void *kevue__handle_server_epoll(void *args)
     int              server_sock = *esargs->ssock;
     int              esock = *esargs->esock;
     HashMap         *hm = esargs->hm;
-    KevueAllocator  *ma = kevue_allocator();
+    KevueAllocator  *ma = esargs->ma;
+
+    pthread_barrier_wait(&start_barrier);
+
     ma->free(esargs, ma->ctx);
+#if defined(USE_ARENA)
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(GiB(2), MiB(1));
+    KevueAllocator *pool_ma = &arena_ma;
+#else
+    KevueAllocator *pool_ma = ma;
+#endif
+    ConnectionPool *pool = kevue__connection_pool_create(pool_ma);
+    if (pool == NULL) {
+        print_err(generate_timestamp(), "[%d] Creating connection pool failed", tid);
+        close(server_sock);
+        goto server_close;
+    }
     int epfd = epoll_create1(0);
     if (epfd < 0) {
         print_err(generate_timestamp(), "[%d] Creating epoll file descriptor failed %s", tid, strerror(errno));
@@ -172,51 +373,35 @@ static void *kevue__handle_server_epoll(void *args)
         goto server_close;
     }
     struct epoll_event events[MAX_EVENTS] = { 0 };
-    KevueConnection   *sc = (KevueConnection *)ma->malloc(sizeof(*sc), ma->ctx);
+
+    Connection *sc = kevue__connection_pool_get(pool);
     if (sc == NULL) {
         close(epfd);
         close(server_sock);
         goto server_close;
     }
-    sc->sock = (Socket *)ma->malloc(sizeof(Socket), ma->ctx);
     sc->sock->fd = server_sock;
-    sc->sock->c = sc;
-    sc->hm = hm;
     if (kevue__epoll_add(epfd, sc->sock, EPOLLIN | EPOLLET) < 0) {
         print_err(generate_timestamp(), "[%d] Adding server socket to epoll failed: %s", tid, strerror(errno));
         close(epfd);
         close(server_sock);
-        ma->free(sc->sock, ma->ctx);
-        ma->free(sc, ma->ctx);
+        kevue__connection_pool_put(pool, sc);
         goto server_close;
     }
-    KevueConnection *ec = (KevueConnection *)ma->malloc(sizeof(*ec), ma->ctx);
+    Connection *ec = kevue__connection_pool_get(pool);
     if (ec == NULL) {
         close(epfd);
         close(server_sock);
-        ma->free(sc->sock, ma->ctx);
-        ma->free(sc, ma->ctx);
-        goto server_close;
-    }
-    ec->sock = (Socket *)ma->malloc(sizeof(*ec->sock), ma->ctx);
-    if (ec->sock == NULL) {
-        close(epfd);
-        close(server_sock);
-        ma->free(sc->sock, ma->ctx);
-        ma->free(sc, ma->ctx);
+        kevue__connection_pool_put(pool, sc);
         goto server_close;
     }
     ec->sock->fd = esock;
-    ec->sock->c = ec;
-    ec->hm = hm;
     if (kevue__epoll_add(epfd, ec->sock, EPOLLIN | EPOLLET) < 0) {
         print_err(generate_timestamp(), "[%d] Adding event socket to epoll failed: %s", tid, strerror(errno));
         close(epfd);
         close(server_sock);
-        ma->free(sc->sock, ma->ctx);
-        ma->free(sc, ma->ctx);
-        ma->free(ec->sock, ma->ctx);
-        ma->free(ec, ma->ctx);
+        kevue__connection_pool_put(pool, ec);
+        kevue__connection_pool_put(pool, sc);
         goto server_close;
     }
     int  nready;
@@ -229,10 +414,8 @@ static void *kevue__handle_server_epoll(void *args)
             print_err(generate_timestamp(), "[%d] Waiting for epoll failed: %s", tid, strerror(errno));
             close(epfd);
             close(server_sock);
-            ma->free(sc->sock, ma->ctx);
-            ma->free(sc, ma->ctx);
-            ma->free(ec->sock, ma->ctx);
-            ma->free(ec, ma->ctx);
+            kevue__connection_pool_put(pool, ec);
+            kevue__connection_pool_put(pool, sc);
             goto server_close;
         }
         if (closing && nready == 0) {
@@ -249,9 +432,9 @@ static void *kevue__handle_server_epoll(void *args)
                     continue;
                 }
                 while (true) {
-                    struct sockaddr_storage client_addr;
-                    socklen_t               addr_len = sizeof(client_addr);
-                    int                     client_sock = accept(sock->fd, (struct sockaddr *)&client_addr, &addr_len);
+                    SockAddr  client_addr;
+                    socklen_t addr_len = sizeof(client_addr);
+                    int       client_sock = accept(sock->fd, (struct sockaddr *)&client_addr, &addr_len);
                     if (client_sock < 0) {
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
                             break;
@@ -259,7 +442,7 @@ static void *kevue__handle_server_epoll(void *args)
                         print_err(generate_timestamp(), "[%d] Accept connection failed: %s", tid, strerror(errno));
                         break;
                     }
-                    if (!kevue__setup_connection(epfd, client_sock, client_addr, hm, ma)) {
+                    if (!kevue__connection_setup(pool, epfd, client_sock, client_addr)) {
                         break;
                     }
                 }
@@ -272,23 +455,25 @@ static void *kevue__handle_server_epoll(void *args)
                     print_err(generate_timestamp(), "[%d] Removing client socket from epoll failed: %s", tid, strerror(errno));
                 }
                 close(server_sock);
-                ma->free(sc->sock, ma->ctx);
-                ma->free(sc, ma->ctx);
-                ma->free(ec->sock, ma->ctx);
-                ma->free(ec, ma->ctx);
+                kevue__connection_pool_put(pool, ec);
+                kevue__connection_pool_put(pool, sc);
             } else {
-                kevue__dispatch_client_events(sock, events[i].events, closing);
-                kevue__connection_cleanup(epfd, sock, events, i, nready, ma);
+                kevue__dispatch_client_events(sock, events[i].events, hm, closing);
+                kevue__connection_cleanup(pool, epfd, sock, events, i, nready);
             }
         }
     }
 server_close:
+    kevue__connection_pool_destroy(pool);
+#if defined(USE_ARENA)
+    kevue_arena_destroy(pool_ma->ctx);
+#endif
     print_debug(generate_timestamp(), "[%d] server closed", tid);
     pthread_exit(NULL);
     return NULL;
 }
 
-static bool kevue__setup_connection(int epfd, int sock, SockAddr addr, HashMap *hm, KevueAllocator *ma)
+static bool kevue__connection_setup(ConnectionPool *pool, int epfd, int sock, SockAddr addr)
 {
     pid_t tid = gettid();
     if (kevue__setnonblocking(sock) < 0) {
@@ -309,35 +494,36 @@ static bool kevue__setup_connection(int epfd, int sock, SockAddr addr, HashMap *
             return false;
         }
     }
-    KevueConnection *c = (KevueConnection *)ma->malloc(sizeof(*c), ma->ctx);
+    Connection *c = kevue__connection_pool_get(pool);
     if (c == NULL) {
-        print_err(generate_timestamp(), "[%d] Allocating memory for client failed", tid);
+        print_err(generate_timestamp(), "[%d] Failed getting connection from pool", tid);
         close(sock);
         return false;
     }
-    if (!kevue__connection_new(c, sock, addr, hm, ma)) {
-        print_err(generate_timestamp(), "[%d] Client creation failed", tid);
+    if (!kevue__connection_init(c, sock, addr)) {
+        print_err(generate_timestamp(), "[%d] Connection initialization failed", tid);
         close(sock);
-        ma->free(c, ma->ctx);
+        kevue__connection_pool_put(pool, c);
         return false;
     }
     if (kevue__epoll_add(epfd, c->sock, EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET) < 0) {
         print_err(generate_timestamp(), "[%d] Adding client socket to epoll failed: %s", tid, strerror(errno));
-        close(sock);
-        kevue__connection_destroy(c, ma);
+        kevue__connection_close(c);
+        kevue__connection_pool_put(pool, c);
         return false;
     }
-    print_info(generate_timestamp(), "[%d] New connection %s:%d", tid, c->addr.addr_str, c->addr.port);
+    print_info(generate_timestamp(), "[%d] New connection %s:%d", tid, c->addr->addr_str, c->addr->port);
     return true;
 }
 
 // TODO: split this mess into several functions
-static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueRequest *req, KevueResponse *resp, HashMap *hm, Buffer *hmbuf)
+static void kevue__response_populate_from_hashmap(Connection *c, KevueRequest *req, KevueResponse *resp, HashMap *hm, Buffer *hmbuf)
 {
     resp->err_code = KEVUE_ERR_OK;
     resp->cmd = req->cmd;
     resp->cmd_len = req->cmd_len;
-    u64 hm_len = 0;
+    u64  hm_len = 0;
+    bool res = false;
     if (!c->handshake_done && resp->cmd != HELLO) {
         resp->err_code = KEVUE_ERR_HANDSHAKE;
         c->closed = true;
@@ -353,7 +539,7 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         c->handshake_done = true;
         break;
     case GET:
-        if (!hm->ops->kevue_hm_get(hm, req->key, req->key_len, hmbuf)) {
+        if (!hm->ops->kevue_hm_get(hm, req->key.ptr, req->key_len, hmbuf)) {
             resp->err_code = KEVUE_ERR_NOT_FOUND;
         } else {
             resp->val_len = (u16)hmbuf->size;
@@ -361,19 +547,19 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case SET:
-        if (!hm->ops->kevue_hm_put(hm, req->key, req->key_len, req->val, req->val_len)) {
+        if (!hm->ops->kevue_hm_put(hm, req->key.ptr, req->key_len, req->val.ptr, req->val_len)) {
             resp->err_code = KEVUE_ERR_OPERATION;
         }
         break;
     case DEL:
-        if (!hm->ops->kevue_hm_del(hm, req->key, req->key_len)) {
+        if (!hm->ops->kevue_hm_del(hm, req->key.ptr, req->key_len)) {
             resp->err_code = KEVUE_ERR_NOT_FOUND;
         }
         break;
     case PING:
         if (req->key_len > 0) {
             resp->val_len = req->key_len;
-            kevue_buffer_write(hmbuf, req->key, req->key_len);
+            kevue_buffer_write(hmbuf, req->key.ptr, req->key_len);
         } else {
             resp->val_len = 4;
             kevue_buffer_write(hmbuf, "PONG", resp->val_len);
@@ -387,7 +573,14 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         resp->val = hmbuf;
         break;
     case ITEMS:
-        if (!hm->ops->kevue_hm_items(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_items_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_items_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_items(hm, hmbuf);
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;
@@ -395,7 +588,20 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case KEYS:
-        if (!hm->ops->kevue_hm_keys(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_keys_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_keys_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_keys(hm, hmbuf);
+        }
+        if (!res) {
+            resp->err_code = KEVUE_ERR_OPERATION;
+        } else {
+            resp->val_len = (u64)hmbuf->size;
+            resp->val = hmbuf;
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;
@@ -403,7 +609,14 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
         }
         break;
     case VALUES:
-        if (!hm->ops->kevue_hm_values(hm, hmbuf)) {
+        if (req->key_len > 0 && req->val_len > 0) {
+            res = hm->ops->kevue_hm_values_offset(hm, hmbuf, req->key.num, req->val.num);
+        } else if (req->key_len > 0) {
+            res = hm->ops->kevue_hm_values_n(hm, hmbuf, req->key.num);
+        } else {
+            res = hm->ops->kevue_hm_values(hm, hmbuf);
+        }
+        if (!res) {
             resp->err_code = KEVUE_ERR_OPERATION;
         } else {
             resp->val_len = (u64)hmbuf->size;
@@ -420,10 +633,10 @@ static void kevue__response_populate_from_hashmap(KevueConnection *c, KevueReque
 #endif
 }
 
-static void kevue__dispatch_client_events(Socket *sock, u32 events, bool closing)
+static void kevue__dispatch_client_events(Socket *sock, u32 events, HashMap *hm, bool closing)
 {
-    pid_t            tid = gettid();
-    KevueConnection *c = sock->c;
+    pid_t       tid = gettid();
+    Connection *c = sock->c;
     if ((events & EPOLLHUP) || (events & EPOLLERR)) {
         c->closed = true;
     } else if (closing || (events & EPOLLRDHUP)) {
@@ -449,7 +662,7 @@ static void kevue__dispatch_client_events(Socket *sock, u32 events, bool closing
 #ifdef TRACE
             kevue_request_print(&req);
 #endif
-            kevue__response_populate_from_hashmap(c, &req, &resp, c->hm, c->hmbuf);
+            kevue__response_populate_from_hashmap(c, &req, &resp, hm, c->hmbuf);
             kevue_response_serialize(&resp, c->wbuf);
             kevue_buffer_move_unread_bytes(c->rbuf);
             kevue_buffer_reset(c->hmbuf);
@@ -479,7 +692,7 @@ static void kevue__dispatch_client_events(Socket *sock, u32 events, bool closing
     return;
 }
 
-static bool kevue__handle_read_exactly(KevueConnection *c, u64 n)
+static bool kevue__handle_read_exactly(Connection *c, u64 n)
 {
     kevue_buffer_grow(c->rbuf, n);
     pid_t tid = gettid();
@@ -488,20 +701,20 @@ static bool kevue__handle_read_exactly(KevueConnection *c, u64 n)
         if (nr < 0) {
             if (errno == EWOULDBLOCK || errno == EAGAIN) break;
             if (errno == EINTR) continue;
-            print_err(generate_timestamp(), "[%d] Reading message from %s:%d failed: %s", tid, c->addr.addr_str, c->addr.port, strerror(errno));
+            print_err(generate_timestamp(), "[%d] Reading message from %s:%d failed: %s", tid, c->addr->addr_str, c->addr->port, strerror(errno));
             return false;
         } else if (nr == 0) {
-            print_debug(generate_timestamp(), "[%d] %s:%d:EOF", tid, c->addr.addr_str, c->addr.port);
+            print_debug(generate_timestamp(), "[%d] %s:%d:EOF", tid, c->addr->addr_str, c->addr->port);
             return false;
         } else {
             c->rbuf->size += (u64)nr;
-            print_debug(generate_timestamp(), "[%d] Read %ld bytes from client %s:%d", tid, nr, c->addr.addr_str, c->addr.port);
+            print_debug(generate_timestamp(), "[%d] Read %ld bytes from client %s:%d", tid, nr, c->addr->addr_str, c->addr->port);
         }
     }
     return true;
 }
 
-static bool kevue__handle_read(KevueConnection *c)
+static bool kevue__handle_read(Connection *c)
 {
     pid_t tid = gettid();
     while (true) {
@@ -512,20 +725,20 @@ static bool kevue__handle_read(KevueConnection *c)
                 break;
             if (errno == EINTR)
                 continue;
-            print_err(generate_timestamp(), "[%d] Reading message from %s:%d failed: %s", tid, c->addr.addr_str, c->addr.port, strerror(errno));
+            print_err(generate_timestamp(), "[%d] Reading message from %s:%d failed: %s", tid, c->addr->addr_str, c->addr->port, strerror(errno));
             return false;
         } else if (nr == 0) {
-            print_debug(generate_timestamp(), "[%d] %s:%d:EOF", tid, c->addr.addr_str, c->addr.port);
+            print_debug(generate_timestamp(), "[%d] %s:%d:EOF", tid, c->addr->addr_str, c->addr->port);
             return false;
         } else {
             c->rbuf->size += (u64)nr;
-            print_debug(generate_timestamp(), "[%d] Read %zu bytes from client %s:%d", tid, nr, c->addr.addr_str, c->addr.port);
+            print_debug(generate_timestamp(), "[%d] Read %zu bytes from client %s:%d", tid, nr, c->addr->addr_str, c->addr->port);
         }
     }
     return true;
 }
 
-static bool kevue__handle_write(KevueConnection *c)
+static bool kevue__handle_write(Connection *c)
 {
     pid_t tid = gettid();
     while (true) {
@@ -533,13 +746,13 @@ static bool kevue__handle_write(KevueConnection *c)
         if (nw < 0) {
             if (errno == EWOULDBLOCK || errno == EAGAIN) break;
             if (errno == EINTR) continue;
-            print_err(generate_timestamp(), "[%d] Writing message -> %s:%d failed: %s", tid, c->addr.addr_str, c->addr.port, strerror(errno));
+            print_err(generate_timestamp(), "[%d] Writing message -> %s:%d failed: %s", tid, c->addr->addr_str, c->addr->port, strerror(errno));
             return false;
         } else if (nw == 0) {
             break;
         } else {
             c->wbuf->offset += (u64)nw;
-            print_debug(generate_timestamp(), "[%d] Written %ld bytes -> %s:%d", tid, nw, c->addr.addr_str, c->addr.port);
+            print_debug(generate_timestamp(), "[%d] Written %ld bytes -> %s:%d", tid, nw, c->addr->addr_str, c->addr->port);
             if (c->wbuf->offset >= c->wbuf->size) {
                 kevue_buffer_reset(c->wbuf);
                 break;
@@ -549,9 +762,9 @@ static bool kevue__handle_write(KevueConnection *c)
     return true;
 }
 
-static void kevue__connection_cleanup(int epfd, Socket *sock, struct epoll_event *events, int idx, int nready, KevueAllocator *ma)
+static void kevue__connection_cleanup(ConnectionPool *pool, int epfd, Socket *sock, struct epoll_event *events, int idx, int nready)
 {
-    KevueConnection *c = sock->c;
+    Connection *c = sock->c;
     if (c->closed) {
         for (int i = idx + 1; i < nready; i++) {
             Socket *nsock = (Socket *)events[i].data.ptr;
@@ -564,9 +777,10 @@ static void kevue__connection_cleanup(int epfd, Socket *sock, struct epoll_event
         }
         if (shutdown(c->sock->fd, SHUT_RDWR) < 0) {
             if (errno != ENOTCONN)
-                print_err(generate_timestamp(), "[%d] Shutting down failed for %s:%d: %s", tid, c->addr.addr_str, c->addr.port, strerror(errno));
+                print_err(generate_timestamp(), "[%d] Shutting down failed for %s:%d: %s", tid, c->addr->addr_str, c->addr->port, strerror(errno));
         }
-        kevue__connection_destroy(c, ma);
+        kevue__connection_close(c);
+        kevue__connection_pool_put(pool, c);
     }
 }
 
@@ -583,29 +797,70 @@ static int kevue__epoll_del(int epfd, Socket *sock)
     return epoll_ctl(epfd, EPOLL_CTL_DEL, sock->fd, NULL);
 }
 
-static bool kevue__connection_new(KevueConnection *c, int sock, SockAddr addr, HashMap *hm, KevueAllocator *ma)
+static bool kevue__connection_new(KevueAllocator *ma, Connection *c, u64 id)
 {
+    if (c == NULL) return false;
     pid_t tid = gettid();
     memset(c, 0, sizeof(*c));
-    c->sock = (Socket *)ma->malloc(sizeof(Socket), ma->ctx);
+    c->sock = (Socket *)ma->malloc(sizeof(Socket), kevue_alignof(Socket), ma->ctx);
     if (c->sock == NULL) {
         print_err(generate_timestamp(), "[%d] Allocating memory for socket failed", tid);
-        return false;
+        ma->free(c, ma->ctx);
+        return NULL;
     }
     c->sock->c = c;
+    c->sock->fd = -1;
+    c->addr = (Address *)ma->malloc(sizeof(Address), kevue_alignof(Address), ma->ctx);
+    if (c->addr == NULL) {
+        print_err(generate_timestamp(), "[%d] Allocating memory for address failed", tid);
+        ma->free(c->sock, ma->ctx);
+        ma->free(c, ma->ctx);
+        return NULL;
+    }
+    c->rbuf = kevue_buffer_create(ma, BUF_SIZE);
+    if (c->rbuf == NULL) {
+        print_err(generate_timestamp(), "[%d] Allocating memory for read buffer failed", tid);
+        ma->free(c->addr, ma->ctx);
+        ma->free(c->sock, ma->ctx);
+        ma->free(c, ma->ctx);
+        return NULL;
+    }
+    c->wbuf = kevue_buffer_create(ma, BUF_SIZE);
+    if (c->wbuf == NULL) {
+        print_err(generate_timestamp(), "[%d] Allocating memory for read buffer failed", tid);
+        ma->free(c->rbuf, ma->ctx);
+        ma->free(c->addr, ma->ctx);
+        ma->free(c->sock, ma->ctx);
+        ma->free(c, ma->ctx);
+        return NULL;
+    }
+    c->hmbuf = kevue_buffer_create(ma, BUF_SIZE);
+    if (c->hmbuf == NULL) {
+        print_err(generate_timestamp(), "[%d] Allocating memory for hm buffer failed", tid);
+        ma->free(c->rbuf, ma->ctx);
+        ma->free(c->wbuf, ma->ctx);
+        ma->free(c->addr, ma->ctx);
+        ma->free(c->sock, ma->ctx);
+        ma->free(c, ma->ctx);
+        return NULL;
+    }
+    c->id = id;
+    return c;
+}
+
+static bool kevue__connection_init(Connection *c, int sock, SockAddr addr)
+{
+    pid_t tid = gettid();
     c->sock->fd = sock;
     if (c->sock->fd < 0) {
         print_err(generate_timestamp(), "[%d] Creating socket failed", tid);
-        ma->free(c->sock, ma->ctx);
         return false;
     }
-    c->closed = false;
     if (addr.ss_family != AF_UNIX) {
-        inet_ntop2(&addr, c->addr.addr_str, (socklen_t)sizeof(c->addr.addr_str));
-        c->addr.port = ntohs2(&addr);
-        if (c->addr.port == 0) {
+        inet_ntop2(&addr, c->addr->addr_str, (socklen_t)sizeof(c->addr->addr_str));
+        c->addr->port = ntohs2(&addr);
+        if (c->addr->port == 0) {
             print_err(generate_timestamp(), "[%d] Extracting port failed", tid);
-            ma->free(c->sock, ma->ctx);
             return false;
         }
     } else {
@@ -613,36 +868,38 @@ static bool kevue__connection_new(KevueConnection *c, int sock, SockAddr addr, H
         socklen_t    len = sizeof(cred);
         if (getsockopt(sock, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0) {
             print_err(generate_timestamp(), "[%d] Getting creds failed", tid);
-            ma->free(c->sock, ma->ctx);
             return false;
         }
-        snprintf((char *)c->addr.addr_str, sizeof(c->addr.addr_str), "unix:%d", cred.pid);
+        snprintf((char *)c->addr->addr_str, sizeof(c->addr->addr_str), "unix:%d", cred.pid);
     }
-    c->rbuf = kevue_buffer_create(BUF_SIZE);
-    if (c->rbuf == NULL) return false;
-    c->wbuf = kevue_buffer_create(BUF_SIZE);
-    if (c->wbuf == NULL) return false;
-    c->hmbuf = kevue_buffer_create(BUF_SIZE);
-    if (c->hmbuf == NULL) return false;
-    c->hm = hm;
+    kevue_buffer_reset(c->rbuf);
+    kevue_buffer_reset(c->wbuf);
+    kevue_buffer_reset(c->hmbuf);
+    c->closed = false;
     c->handshake_done = false;
     return true;
 }
 
-static void kevue__connection_destroy(KevueConnection *c, KevueAllocator *ma)
+static void kevue__connection_close(Connection *c)
 {
     pid_t tid = gettid();
-    print_info(generate_timestamp(), "[%d] Closing connection %s:%d", tid, c->addr.addr_str, c->addr.port);
-    if (close(c->sock->fd) < 0) {
-        print_err(generate_timestamp(), "[%d] Closing socket failed for %s:%d: %s", tid, c->addr.addr_str, c->addr.port, strerror(errno));
-    } else {
-        print_info(generate_timestamp(), "[%d] Connection to %s:%d closed", tid, c->addr.addr_str, c->addr.port);
+    if (c->sock->fd > 0) {
+        print_info(generate_timestamp(), "[%d] Closing connection %s:%d", tid, c->addr->addr_str, c->addr->port);
+        if (close(c->sock->fd) < 0) {
+            print_err(generate_timestamp(), "[%d] Closing socket failed for %s:%d: %s", tid, c->addr->addr_str, c->addr->port, strerror(errno));
+        } else {
+            print_info(generate_timestamp(), "[%d] Connection to %s:%d closed", tid, c->addr->addr_str, c->addr->port);
+        }
     }
+}
+
+static void kevue__connection_destroy(KevueAllocator *ma, Connection *c)
+{
+    ma->free(c->addr, ma->ctx);
     ma->free(c->sock, ma->ctx);
     kevue_buffer_destroy(c->rbuf);
     kevue_buffer_destroy(c->wbuf);
     kevue_buffer_destroy(c->hmbuf);
-    ma->free(c, ma->ctx);
 }
 
 static void kevue__signal_handler(int sig)
@@ -726,7 +983,7 @@ static int kevue__create_server_sock(u8 *host, u8 *port, u64 recv_buf_size, u64 
         close(server_sock);
         return -1;
     }
-    if (!check) print_info(generate_timestamp(), "kevue server listening on %s:%s", host, port);
+    if (!check) print_info(generate_timestamp(), "[PID: %d] kevue TCP server listening on %s:%s", getpid(), host, port);
     return server_sock;
 }
 
@@ -789,7 +1046,7 @@ static int kevue__create_server_unix_sock(u8 *path, u64 recv_buf_size, u64 send_
         close(server_sock);
         return -1;
     }
-    print_info(generate_timestamp(), "kevue server listening on %s", addr.sun_path);
+    print_info(generate_timestamp(), "[PID: %d] kevue UNIX server listening on %s", getpid(), addr.sun_path);
     return server_sock;
 }
 
@@ -818,11 +1075,23 @@ static void kevue__usage(FILE *stream)
 #if defined(__HASHMAP_DETERMINISTIC)
     fprintf(stream, "__HASHMAP_DETERMINISTIC\n");
 #endif
+#if defined(HASHMAP_MAX_ITEMS_PER_QUERY)
+    fprintf(stream, "HASHMAP_MAX_ITEMS_PER_QUERY=%d\n", HASHMAP_MAX_ITEMS_PER_QUERY);
+#endif
+#if defined(KEVUE_CONNECTION_POOL_CHUNK_SIZE)
+    fprintf(stream, "KEVUE_CONNECTION_POOL_CHUNK_SIZE=%u\n", KEVUE_CONNECTION_POOL_CHUNK_SIZE);
+#endif
 #if defined(USE_TCMALLOC)
     fprintf(stream, "USE_TCMALLOC\n");
 #endif
 #if defined(USE_JEMALLOC)
     fprintf(stream, "USE_JEMALLOC\n");
+#endif
+#if defined(USE_MIMALLOC)
+    fprintf(stream, "USE_MIMALLOC\n");
+#endif
+#if defined(USE_ARENA)
+    fprintf(stream, "USE_ARENA\n");
 #endif
 }
 
@@ -837,7 +1106,7 @@ static void kevue__info(FILE *stream)
     fprintf(stream, "GitHub: https://github.com/shadowy-pycoder/kevue\n\n");
 }
 
-KevueServer *kevue_server_create(KevueServerConfig *conf)
+KevueServer *kevue_server_create(KevueAllocator *ma, KevueServerConfig *conf)
 {
     if (conf->host == NULL || conf->host[0] == '\0') conf->host = (u8 *)KEVUE_HOST;
     if (conf->port == NULL || conf->port[0] == '\0') conf->port = (u8 *)KEVUE_PORT;
@@ -858,8 +1127,7 @@ KevueServer *kevue_server_create(KevueServerConfig *conf)
         return NULL;
     }
     close(server_sock);
-    KevueAllocator *ma = kevue_allocator();
-    KevueServer    *ks = (KevueServer *)ma->malloc(sizeof(*ks), ma->ctx);
+    KevueServer *ks = (KevueServer *)ma->malloc(sizeof(*ks), kevue_alignof(KevueServer), ma->ctx);
     if (ks == NULL) return NULL;
     memset(ks, 0, sizeof(*ks));
     ks->host = conf->host;
@@ -881,13 +1149,13 @@ KevueServer *kevue_server_create(KevueServerConfig *conf)
     kevue__info(stdout);
     int server_workers = ks->tcp_workers + ks->unix_workers;
     // create unix server
-    ks->fds = (int *)ma->malloc(sizeof(*ks->fds) * (size_t)server_workers, ma->ctx);
+    ks->fds = (int *)ma->malloc(sizeof(*ks->fds) * (size_t)server_workers, kevue_alignof(int), ma->ctx);
     if (ks->fds == NULL) {
         close(ks->efd);
         ma->free(ks->fds, ma->ctx);
         ma->free(ks, ma->ctx);
     }
-    ks->threads = (pthread_t *)ma->malloc(sizeof(*ks->threads) * (size_t)server_workers, ma->ctx);
+    ks->threads = (pthread_t *)ma->malloc(sizeof(*ks->threads) * (size_t)server_workers, kevue_alignof(pthread_t), ma->ctx);
     if (ks->threads == NULL) {
         close(ks->efd);
         ma->free(ks->fds, ma->ctx);
@@ -914,7 +1182,7 @@ KevueServer *kevue_server_create(KevueServerConfig *conf)
             return NULL;
         }
     }
-    HashMap *hm = kevue_hm_threaded_create();
+    HashMap *hm = kevue_hm_threaded_create(ma);
     if (hm == NULL) {
         close(ks->efd);
         ma->free(ks->fds, ma->ctx);
@@ -940,19 +1208,23 @@ KevueServer *kevue_server_create(KevueServerConfig *conf)
     sigaction(SIGTERM, &new_action, NULL);
     sigaction(SIGHUP, &new_action, NULL);
     signal(SIGPIPE, SIG_IGN);
+    ks->ma = ma;
     return ks;
 }
 
 void kevue_server_start(KevueServer *ks)
 {
-    KevueAllocator *ma = kevue_allocator();
-    for (int i = 0; i < ks->tcp_workers + ks->unix_workers; i++) {
-        EpollServerArgs *esargs = (EpollServerArgs *)ma->malloc(sizeof(*esargs), ma->ctx);
+    int server_workers = ks->tcp_workers + ks->unix_workers;
+    pthread_barrier_init(&start_barrier, NULL, (unsigned int)server_workers + 1);
+    for (int i = 0; i < server_workers; i++) {
+        EpollServerArgs *esargs = (EpollServerArgs *)ks->ma->malloc(sizeof(*esargs), kevue_alignof(EpollServerArgs), ks->ma->ctx);
         esargs->ssock = &ks->fds[i];
         esargs->esock = &ks->efd;
         esargs->hm = ks->hm;
+        esargs->ma = ks->ma;
         pthread_create(&ks->threads[i], NULL, kevue__handle_server_epoll, esargs);
     }
+    pthread_barrier_wait(&start_barrier);
     while (!shutting_down)
         pause();
     if (ks->unix_workers > 0)
@@ -964,9 +1236,10 @@ void kevue_server_start(KevueServer *ks)
         print_err(generate_timestamp(), "Writing to eventfd failed: %s", strerror(errno));
         exit(EXIT_FAILURE);
     }
-    for (int i = 0; i < ks->tcp_workers + ks->unix_workers; i++) {
+    for (int i = 0; i < server_workers; i++) {
         pthread_join(ks->threads[i], NULL);
     }
+    pthread_barrier_destroy(&start_barrier);
     if (ks->unix_workers > 0)
         print_info(generate_timestamp(), "UNIX server on %s gracefully shut down", ks->unix_path);
     if (ks->tcp_workers > 0)
@@ -975,12 +1248,14 @@ void kevue_server_start(KevueServer *ks)
 
 void kevue_server_destroy(KevueServer *ks)
 {
-    KevueAllocator *ma = kevue_allocator();
     close(ks->efd);
     ks->hm->ops->kevue_hm_destroy(ks->hm);
-    ma->free(ks->fds, ma->ctx);
-    ma->free(ks->threads, ma->ctx);
-    ma->free(ks, ma->ctx);
+    ks->ma->free(ks->fds, ks->ma->ctx);
+    ks->ma->free(ks->threads, ks->ma->ctx);
+    ks->ma->free(ks, ks->ma->ctx);
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ks->ma->ctx);
+#endif
 }
 
 int main(int argc, char **argv)
@@ -1016,7 +1291,13 @@ int main(int argc, char **argv)
 #if !defined(SINGLE_THREADED_TCP_SERVER) && !defined(SINGLE_THREADED_UNIX_SERVER)
     conf.workers = *(int *)workers;
 #endif
-    KevueServer *ks = kevue_server_create(&conf);
+#if defined(USE_ARENA)
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator *ma = &arena_ma;
+#else
+    KevueAllocator *ma = kevue_allocator();
+#endif
+    KevueServer *ks = kevue_server_create(ma, &conf);
     if (ks == NULL) exit(EXIT_FAILURE);
     kevue_server_start(ks);
     kevue_server_destroy(ks);

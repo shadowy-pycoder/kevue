@@ -41,9 +41,10 @@ static bool kevue__handle_read(KevueClient *kc);
 static bool kevue__handle_write(KevueClient *kc);
 
 struct KevueClient {
-    int     fd;
-    Buffer *rbuf;
-    Buffer *wbuf;
+    int             fd;
+    Buffer         *rbuf;
+    Buffer         *wbuf;
+    KevueAllocator *ma;
 };
 
 static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_timeout, int write_timeout)
@@ -225,6 +226,9 @@ static bool kevue__handle_write(KevueClient *kc)
 
 static bool kevue__make_request(KevueClient *kc, KevueRequest *req, KevueResponse *resp)
 {
+#ifdef TRACE
+    kevue_request_print(req);
+#endif
     KevueErr err = kevue_request_serialize(req, kc->wbuf);
     if (err != KEVUE_ERR_OK) {
         resp->err_code = err;
@@ -288,7 +292,7 @@ bool kevue_client_get(KevueClient *kc, KevueResponse *resp, const void *key, u16
     req.cmd_len = kevue_command_length[cmd];
     req.cmd = cmd;
     req.key_len = key_len;
-    req.key = key;
+    req.key.ptr = key;
     return kevue__make_request(kc, &req, resp);
 }
 
@@ -299,9 +303,9 @@ bool kevue_client_set(KevueClient *kc, KevueResponse *resp, const void *key, u16
     req.cmd_len = kevue_command_length[cmd];
     req.cmd = cmd;
     req.key_len = key_len;
-    req.key = key;
+    req.key.ptr = key;
     req.val_len = val_len;
-    req.val = val;
+    req.val.ptr = val;
     return kevue__make_request(kc, &req, resp);
 }
 
@@ -312,7 +316,7 @@ bool kevue_client_del(KevueClient *kc, KevueResponse *resp, const void *key, u16
     req.cmd_len = kevue_command_length[cmd];
     req.cmd = cmd;
     req.key_len = key_len;
-    req.key = key;
+    req.key.ptr = key;
     return kevue__make_request(kc, &req, resp);
 }
 
@@ -323,7 +327,7 @@ bool kevue_client_ping_with_message(KevueClient *kc, KevueResponse *resp, const 
     req.cmd_len = kevue_command_length[cmd];
     req.cmd = cmd;
     req.key_len = message_len;
-    req.key = message;
+    req.key.ptr = message;
     return kevue__make_request(kc, &req, resp);
 }
 
@@ -350,12 +354,60 @@ bool kevue_client_items(KevueClient *kc, KevueResponse *resp)
     return kevue__make_request(kc, &req, resp);
 }
 
+bool kevue_client_items_n(KevueClient *kc, KevueResponse *resp, u64 n)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = ITEMS;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(n);
+    req.key.num = n;
+    return kevue__make_request(kc, &req, resp);
+}
+
+bool kevue_client_items_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = ITEMS;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(offset);
+    req.key.num = offset;
+    req.val_len = (u16)sizeof(limit);
+    req.val.num = limit;
+    return kevue__make_request(kc, &req, resp);
+}
+
 bool kevue_client_keys(KevueClient *kc, KevueResponse *resp)
 {
     KevueRequest req = { 0 };
     KevueCommand cmd = KEYS;
     req.cmd_len = kevue_command_length[cmd];
     req.cmd = cmd;
+    return kevue__make_request(kc, &req, resp);
+}
+
+bool kevue_client_keys_n(KevueClient *kc, KevueResponse *resp, u64 n)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = KEYS;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(n);
+    req.key.num = n;
+    return kevue__make_request(kc, &req, resp);
+}
+
+bool kevue_client_keys_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = KEYS;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(offset);
+    req.key.num = offset;
+    req.val_len = (u16)sizeof(limit);
+    req.val.num = limit;
     return kevue__make_request(kc, &req, resp);
 }
 
@@ -368,7 +420,31 @@ bool kevue_client_values(KevueClient *kc, KevueResponse *resp)
     return kevue__make_request(kc, &req, resp);
 }
 
-KevueClient *kevue_client_create(KevueClientConfig *conf)
+bool kevue_client_values_n(KevueClient *kc, KevueResponse *resp, u64 n)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = VALUES;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(n);
+    req.key.num = n;
+    return kevue__make_request(kc, &req, resp);
+}
+
+bool kevue_client_values_offset(KevueClient *kc, KevueResponse *resp, u64 offset, u64 limit)
+{
+    KevueRequest req = { 0 };
+    KevueCommand cmd = VALUES;
+    req.cmd_len = kevue_command_length[cmd];
+    req.cmd = cmd;
+    req.key_len = (u16)sizeof(offset);
+    req.key.num = offset;
+    req.val_len = (u16)sizeof(limit);
+    req.val.num = limit;
+    return kevue__make_request(kc, &req, resp);
+}
+
+KevueClient *kevue_client_create(KevueAllocator *ma, KevueClientConfig *conf)
 {
     if (conf->host == NULL || conf->host[0] == '\0') conf->host = (u8 *)KEVUE_HOST;
     if (conf->port == NULL || conf->port[0] == '\0') conf->port = (u8 *)KEVUE_PORT;
@@ -382,8 +458,7 @@ KevueClient *kevue_client_create(KevueClientConfig *conf)
         print_err(generate_timestamp(), "Server port is not valid number");
         return NULL;
     }
-    KevueAllocator *ma = kevue_allocator();
-    KevueClient    *kc = (KevueClient *)ma->malloc(sizeof(*kc), ma->ctx);
+    KevueClient *kc = (KevueClient *)ma->malloc(sizeof(*kc), kevue_alignof(KevueClient), ma->ctx);
     if (kc == NULL) return NULL;
     if (conf->unix_path != NULL && conf->unix_path[0] != '\0') {
         kc->fd = kevue__create_client_unix_sock(conf->unix_path, conf->read_timeout, conf->write_timeout);
@@ -398,16 +473,17 @@ KevueClient *kevue_client_create(KevueClientConfig *conf)
             return NULL;
         }
     }
-    kc->rbuf = kevue_buffer_create(BUF_SIZE);
+    kc->rbuf = kevue_buffer_create(ma, BUF_SIZE);
     if (kc->rbuf == NULL) {
         kevue_client_destroy(kc);
         return NULL;
     }
-    kc->wbuf = kevue_buffer_create(BUF_SIZE);
+    kc->wbuf = kevue_buffer_create(ma, BUF_SIZE);
     if (kc->wbuf == NULL) {
         kevue_client_destroy(kc);
         return NULL;
     }
+    kc->ma = ma;
     return kc;
 }
 
@@ -417,6 +493,5 @@ void kevue_client_destroy(KevueClient *kc)
     close(kc->fd);
     kevue_buffer_destroy(kc->rbuf);
     kevue_buffer_destroy(kc->wbuf);
-    KevueAllocator *ma = kevue_allocator();
-    ma->free(kc, ma->ctx);
+    kc->ma->free(kc, kc->ma->ctx);
 }

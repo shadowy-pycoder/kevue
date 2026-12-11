@@ -52,10 +52,11 @@ typedef struct KevueClientParseResult {
 
 static void kevue__usage(FILE *stream);
 static void kevue__info(FILE *stream);
+static bool parse_u64(const u8 *s, size_t len, u64 *out);
 static bool kevue__parse_chunk(Buffer *buf, Buffer *out);
 static void kevue__trim_left(Buffer *buf);
-static KevueClientParseResult *kevue__parse_command_line(Buffer *buf);
-static void kevue__client_parse_result_destroy(KevueClientParseResult *pr);
+static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buffer *buf);
+static void kevue__client_parse_result_destroy(KevueAllocator *ma, KevueClientParseResult *pr);
 static void kevue__completion(const char *buf, linenoiseCompletions *lc);
 static char *kevue__hints(const char *buf, int *color, int *bold);
 
@@ -93,6 +94,21 @@ static bool kevue__parse_chunk(Buffer *buf, Buffer *out)
     default:
         kevue_buffer_read_until(buf, out, ' ');
     }
+    return true;
+}
+
+static bool parse_u64(const u8 *s, size_t len, u64 *out)
+{
+    if (len == 0) return false;
+    u64 v = 0;
+    for (size_t i = 0; i < len; i++) {
+        u8 c = s[i];
+        if (c < '0' || c > '9') return false;
+        u64 d = c - '0';
+        if (v > (UINT64_MAX - d) / 10) return false;
+        v = v * 10 + d;
+    }
+    *out = v;
     return true;
 }
 
@@ -165,31 +181,45 @@ static char *kevue__hints(const char *buf, int *color, int *bold)
         *bold = 0;
         return "[message]";
     }
+    if (!strncasecmp(buf, "ITEMS ", 6)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
+    }
+    if (!strncasecmp(buf, "KEYS ", 4)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
+    }
+    if (!strncasecmp(buf, "VALUES ", 7)) {
+        *color = 90;
+        *bold = 0;
+        return "[n | offset limit]";
+    }
     return NULL;
 }
 
-static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
+static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buffer *buf)
 {
     // TODO: improve command dispatching
-    KevueAllocator         *ma = kevue_allocator();
-    KevueClientParseResult *pr = (KevueClientParseResult *)ma->malloc(sizeof(KevueClientParseResult), ma->ctx);
+    KevueClientParseResult *pr = (KevueClientParseResult *)ma->malloc(sizeof(KevueClientParseResult), kevue_alignof(KevueClientParseResult), ma->ctx);
     if (pr == NULL) return NULL;
     memset(pr, 0, sizeof(*pr));
-    pr->key = kevue_buffer_create(BUF_SIZE);
+    pr->key = kevue_buffer_create(ma, BUF_SIZE);
     if (pr->key == NULL) {
         fprintf(stdout, "(error): Out of memory\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue__trim_left(buf);
     if (kevue_buffer_at_eof(buf)) {
         fprintf(stdout, "(error): Wrong arguments\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     if (!kevue__parse_chunk(buf, pr->key)) {
         fprintf(stdout, "(error): Wrong arguments\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     switch ((u8)pr->key->size) {
@@ -202,7 +232,7 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
             pr->cmd = DEL;
         } else {
             fprintf(stdout, "(error): Wrong command\n");
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
         break;
@@ -213,7 +243,7 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
             pr->cmd = KEYS;
         } else {
             fprintf(stdout, "(error): Wrong command\n");
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
         break;
@@ -224,7 +254,7 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
             pr->cmd = ITEMS;
         } else {
             fprintf(stdout, "(error): Wrong command\n");
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
         break;
@@ -233,25 +263,25 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
             pr->cmd = VALUES;
         } else {
             fprintf(stdout, "(error): Wrong command\n");
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
         break;
     default:
         fprintf(stdout, "(error): Wrong command\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     u64 offset = buf->offset;
     kevue__trim_left(buf);
     if (buf->offset == offset && (pr->cmd != PING && pr->cmd != COUNT && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     if (kevue_buffer_at_eof(buf) && (pr->cmd != PING && pr->cmd != COUNT && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue_buffer_reset(pr->key);
@@ -259,61 +289,61 @@ static KevueClientParseResult *kevue__parse_command_line(Buffer *buf)
     offset = buf->offset;
     if (!kevue__parse_chunk(buf, pr->key)) {
         fprintf(stdout, "(error): Wrong arguments\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     // check for commands with 0 arguments
-    if (buf->offset != offset && (pr->cmd == COUNT || pr->cmd == ITEMS || pr->cmd == KEYS || pr->cmd == VALUES)) {
+    if (buf->offset != offset && (pr->cmd == COUNT)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     offset = buf->offset;
     kevue__trim_left(buf);
     if (buf->offset == offset && pr->cmd == SET) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     if (kevue_buffer_at_eof(buf)) {
         if (pr->cmd == SET) {
             fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
     } else {
-        if (pr->cmd != SET) {
+        // check for commands with 1 argument
+        if (pr->cmd != SET && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES) {
             fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-            kevue__client_parse_result_destroy(pr);
+            kevue__client_parse_result_destroy(ma, pr);
             return NULL;
         }
     }
-    pr->value = kevue_buffer_create(BUF_SIZE);
+    pr->value = kevue_buffer_create(ma, BUF_SIZE);
     if (pr->value == NULL) {
         fprintf(stdout, "(error): Out of memory\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue_buffer_reset(pr->value);
     if (!kevue__parse_chunk(buf, pr->value)) {
         fprintf(stdout, "(error): Wrong arguments\n");
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue__trim_left(buf);
     if (!kevue_buffer_at_eof(buf)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     return pr;
 }
 
-static void kevue__client_parse_result_destroy(KevueClientParseResult *pr)
+static void kevue__client_parse_result_destroy(KevueAllocator *ma, KevueClientParseResult *pr)
 {
     kevue_buffer_destroy(pr->key);
     kevue_buffer_destroy(pr->value);
-    KevueAllocator *ma = kevue_allocator();
     ma->free(pr, ma->ctx);
 }
 
@@ -342,20 +372,28 @@ int main(int argc, char **argv)
     }
     conf.read_timeout = *(int *)read_timeout;
     conf.write_timeout = *(int *)write_timeout;
-    KevueClient *kc = kevue_client_create(&conf);
-    if (kc == NULL) exit(EXIT_FAILURE);
+#if defined(USE_ARENA)
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(GiB(1), MiB(32));
+    KevueAllocator *ma = &arena_ma;
+    KevueAllocator  arena_temp = kevue_allocator_from_arena_sizes(MiB(64), MiB(1));
+    KevueAllocator *temp = &arena_temp;
+#else
     KevueAllocator *ma = kevue_allocator();
-    KevueResponse  *resp = (KevueResponse *)ma->malloc(sizeof(*resp), ma->ctx);
+    KevueAllocator *temp = ma;
+#endif
+    KevueClient *kc = kevue_client_create(ma, &conf);
+    if (kc == NULL) goto client_setup_failed;
+    KevueResponse *resp = (KevueResponse *)ma->malloc(sizeof(*resp), kevue_alignof(KevueResponse), ma->ctx);
     if (resp == NULL) {
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     memset(resp, 0, sizeof(*resp));
     if (!kevue_client_hello(kc, resp)) {
         print_err(generate_timestamp(), "%s", kevue_error_code_to_string[resp->err_code]);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct epoll_event events[MAX_EVENTS] = { 0 };
     int                epfd = epoll_create1(0);
@@ -363,7 +401,7 @@ int main(int argc, char **argv)
         print_err(generate_timestamp(), "Creating epoll file descriptor failed %s", strerror(errno));
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     if (tfd < 0) {
@@ -371,7 +409,7 @@ int main(int argc, char **argv)
         close(epfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct itimerspec timer = { 0 };
     timer.it_value.tv_sec = PING_INTERVAL_SECONDS;
@@ -382,7 +420,7 @@ int main(int argc, char **argv)
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     struct epoll_event ev;
     ev.data.fd = tfd;
@@ -393,18 +431,19 @@ int main(int argc, char **argv)
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     linenoiseSetCompletionCallback(kevue__completion);
     linenoiseSetHintsCallback(kevue__hints);
     linenoiseHistoryLoad(HISTORY_PATH);
     linenoiseSetMultiLine(1);
 
+    kevue__info(stdout);
     bool unix = conf.unix_path != NULL && conf.unix_path[0] != '\0';
     if (unix) {
-        print_info(generate_timestamp(), "Connected to %s", conf.unix_path);
+        print_info(generate_timestamp(), "[PID: %d] Connected to %s", getpid(), conf.unix_path);
     } else {
-        print_info(generate_timestamp(), "Connected to %s:%s", conf.host, conf.port);
+        print_info(generate_timestamp(), "[PID: %d] Connected to %s:%s", getpid(), conf.host, conf.port);
     }
     char prompt[PROMPT_LENGTH];
     int  n;
@@ -414,14 +453,14 @@ int main(int argc, char **argv)
         n = snprintf(prompt, PROMPT_LENGTH - 1, "%s:%s> ", conf.host, conf.port);
     }
     prompt[n] = '\0';
-    Buffer *cmdline = kevue_buffer_create(BUF_SIZE);
+    Buffer *cmdline = kevue_buffer_create(ma, BUF_SIZE);
     if (cmdline == NULL) {
         print_err(generate_timestamp(), "Creating buffer for command line failed");
         close(epfd);
         close(tfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
-        exit(EXIT_FAILURE);
+        goto client_setup_failed;
     }
     char *line;
     int   nready;
@@ -429,7 +468,8 @@ int main(int argc, char **argv)
     while (true) {
         if (unrecoverable_error_occured) goto client_close_fail;
         struct linenoiseState ls;
-        char                  buf[BUF_SIZE];
+
+        char buf[BUF_SIZE];
         linenoiseEditStart(&ls, -1, -1, buf, sizeof(buf), prompt);
         ev.data.fd = ls.ifd;
         ev.events = EPOLLIN;
@@ -501,13 +541,14 @@ int main(int argc, char **argv)
             goto client_close;
         }
         kevue_buffer_write(cmdline, line, strlen(line));
-        KevueClientParseResult *pr = kevue__parse_command_line(cmdline);
+        KevueClientParseResult *pr = kevue__parse_command_line(temp, cmdline);
         if (pr == NULL) {
             free(line);
             kevue_buffer_reset(cmdline);
             continue;
         }
         linenoiseHide(&ls);
+        bool res = false;
         switch (pr->cmd) {
         case GET:
             if (kevue_client_get(kc, resp, pr->key->ptr, (u16)pr->key->size)) {
@@ -562,7 +603,32 @@ int main(int argc, char **argv)
             }
             break;
         case ITEMS:
-            if (kevue_client_items(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_items_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_items_n(kc, resp, num);
+            } else {
+                res = kevue_client_items(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -594,7 +660,32 @@ int main(int argc, char **argv)
             }
             break;
         case KEYS:
-            if (kevue_client_keys(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_keys_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_keys_n(kc, resp, num);
+            } else {
+                res = kevue_client_keys(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -619,7 +710,32 @@ int main(int argc, char **argv)
             }
             break;
         case VALUES:
-            if (kevue_client_values(kc, resp)) {
+            if (pr->key->size > 0 && pr->value->size > 0) {
+                u64 offset, limit;
+                res = parse_u64(pr->key->ptr, pr->key->size, &offset);
+                if (!res) {
+                    fprintf(stderr, "(error): parse offset\n");
+                    goto reset_cmdline;
+                }
+                res = parse_u64(pr->value->ptr, pr->value->size, &limit);
+                if (!res) {
+                    fprintf(stderr, "(error): parse limit\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_values_offset(kc, resp, offset, limit);
+            } else if (pr->key->size > 0) {
+                print_expr_val("%lu", pr->key->size);
+                u64 num;
+                res = parse_u64(pr->key->ptr, pr->key->size, &num);
+                if (!res) {
+                    fprintf(stderr, "(error): parse n\n");
+                    goto reset_cmdline;
+                }
+                res = kevue_client_values_n(kc, resp, num);
+            } else {
+                res = kevue_client_values(kc, resp);
+            }
+            if (res) {
                 if (resp->val_len == 0) {
                     fprintf(stdout, "(empty)\n");
                 } else {
@@ -650,12 +766,16 @@ int main(int argc, char **argv)
         default:
             UNREACHABLE("Possibly forgot to add new command to switch case");
         }
+    reset_cmdline:
         fflush(stdout);
         kevue_buffer_reset(cmdline);
-        kevue__client_parse_result_destroy(pr);
+        kevue__client_parse_result_destroy(temp, pr);
         linenoiseHistoryAdd(line); // Add to the history.
         linenoiseHistorySave(HISTORY_PATH); /* Save the history on disk. */
         free(line);
+#if defined(USE_ARENA)
+        kevue_arena_clear(temp->ctx);
+#endif
     }
 client_close:
     close(epfd);
@@ -664,7 +784,11 @@ client_close:
     kevue_buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
-    return 0;
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+    kevue_arena_destroy(temp->ctx);
+#endif
+    exit(EXIT_SUCCESS);
 client_close_fail:
     close(epfd);
     close(tfd);
@@ -672,5 +796,10 @@ client_close_fail:
     kevue_buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
+client_setup_failed:
+#if defined(USE_ARENA)
+    kevue_arena_destroy(ma->ctx);
+    kevue_arena_destroy(temp->ctx);
+#endif
     exit(EXIT_FAILURE);
 }

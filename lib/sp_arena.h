@@ -21,8 +21,6 @@
 // SOFTWARE.
 #ifndef SP_ARENA_H_
 #define SP_ARENA_H_
-#include <stdbool.h>
-#include <stddef.h>
 
 #ifndef SP_ARENA_DEF
 #define SP_ARENA_DEF

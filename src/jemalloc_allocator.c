@@ -29,7 +29,7 @@ static void kevue_free(void *ptr, void *ctx);
 #include <jemalloc/jemalloc.h>
 
 #include <allocator.h>
-#include <common.h>
+#include <sp_utils.h>
 
 static void *kevue_malloc(size_t size, size_t align, void *ctx)
 {

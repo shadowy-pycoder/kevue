@@ -15,11 +15,15 @@
  */
 
 // clang -g3 -Iinclude -Ilib ./tests/test_fill_server.c -o ./bin/kevue-test-fill-server -DDEBUG
-#include "../src/buffer.c"
-#include "../src/client.c"
-#include "../src/common.c"
-#include "../src/protocol.c"
+// #include "client.h"
+// #include "common.h"
+//
+#include <stdlib.h>
+
 #include "tests_common.h"
+
+#include "../src/client.c"
+#include "../src/protocol.c"
 
 #define NUM_ENTRIES (1024 * 1024 * 10UL)
 
@@ -27,17 +31,17 @@ int main(void)
 {
     KevueClientConfig conf = { 0 };
 #if defined(USE_ARENA)
-    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(SP_ARENA_RESERVE_SIZE_DEFAULT, SP_ARENA_COMMIT_SIZE_DEFAULT);
     KevueAllocator *ma = &arena_ma;
 #else
     KevueAllocator *ma = kevue_allocator();
 #endif
     KevueClient *kc = kevue_client_create(ma, &conf);
     if (kc == NULL) exit(EXIT_FAILURE);
-    KevueResponse *resp = (KevueResponse *)kc->ma->malloc(sizeof(KevueResponse), kevue_alignof(KevueResponse), kc->ma->ctx);
+    KevueResponse *resp = (KevueResponse *)ma->malloc(sizeof(KevueResponse), SP_ALIGNOF(KevueResponse), ma->ctx);
     if (!kevue_client_hello(kc, resp)) {
         printf("%s\n", kevue_error_code_to_string[resp->err_code]);
-        kc->ma->free(resp, kc->ma->ctx);
+        ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
     }
@@ -52,10 +56,10 @@ int main(void)
             break;
         }
     }
-    kevue_buffer_destroy(resp->val);
-    kc->ma->free(resp, kc->ma->ctx);
+    buffer_destroy(resp->val);
+    ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
 #if defined(USE_ARENA)
-    kevue_arena_destroy(ma->ctx);
+    arena_destroy(ma->ctx);
 #endif
 }

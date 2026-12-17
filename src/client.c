@@ -27,14 +27,12 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include <allocator.h>
-#include <buffer.h>
 #include <client.h>
 #include <common.h>
 #include <protocol.h>
 
-static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_timeout, int write_timeout);
-static int kevue__create_client_unix_sock(u8 *path, int read_timeout, int write_timeout);
+static int kevue__create_client_sock(const char *host, const char *port, int read_timeout, int write_timeout);
+static int kevue__create_client_unix_sock(const char *path, int read_timeout, int write_timeout);
 static bool kevue__make_request(KevueClient *kc, KevueRequest *req, KevueResponse *resp);
 static bool kevue__handle_read_exactly(KevueClient *kc, u64 n);
 static bool kevue__handle_read(KevueClient *kc);
@@ -47,7 +45,7 @@ struct KevueClient {
     KevueAllocator *ma;
 };
 
-static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_timeout, int write_timeout)
+static int kevue__create_client_sock(const char *host, const char *port, int read_timeout, int write_timeout)
 {
     int             client_sock;
     struct addrinfo hints, *servinfo, *p;
@@ -57,18 +55,18 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
 
-    if ((rv = getaddrinfo((const char *)host, (const char *)port, &hints, &servinfo)) < 0) {
-        print_err(generate_timestamp(), "getaddrinfo failed: %s", gai_strerror(rv));
+    if ((rv = getaddrinfo(host, port, &hints, &servinfo)) < 0) {
+        print_err("getaddrinfo failed: %s", gai_strerror(rv));
         return -1;
     }
     for (p = servinfo; p != NULL; p = p->ai_next) {
         if ((client_sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol)) < 0) {
-            print_err(generate_timestamp(), "Creating socket failed: %s", strerror(errno));
+            print_err("Creating socket failed: %s", strerror(errno));
             continue;
         }
         int enable = 1;
         if (setsockopt(client_sock, IPPROTO_TCP, TCP_NODELAY, (const u8 *)&enable, sizeof(enable)) < 0) {
-            print_err(generate_timestamp(), "Setting TCP_NODELAY option for client failed: %s", strerror(errno));
+            print_err("Setting TCP_NODELAY option for client failed: %s", strerror(errno));
             close(client_sock);
             freeaddrinfo(servinfo);
             return -1;
@@ -78,7 +76,7 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
             tv.tv_sec = read_timeout;
             tv.tv_usec = 0;
             if (setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, (const u8 *)&tv, sizeof(tv)) < 0) {
-                print_err(generate_timestamp(), "Setting SO_RCVTIMEO option for client failed: %s", strerror(errno));
+                print_err("Setting SO_RCVTIMEO option for client failed: %s", strerror(errno));
                 close(client_sock);
                 freeaddrinfo(servinfo);
                 return -1;
@@ -89,7 +87,7 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
             tv.tv_sec = write_timeout;
             tv.tv_usec = 0;
             if (setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, (const u8 *)&tv, sizeof(tv)) < 0) {
-                print_err(generate_timestamp(), "Setting SO_SNDTIMEO option for client failed: %s", strerror(errno));
+                print_err("Setting SO_SNDTIMEO option for client failed: %s", strerror(errno));
                 close(client_sock);
                 freeaddrinfo(servinfo);
                 return -1;
@@ -97,9 +95,9 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
         }
         if (connect(client_sock, p->ai_addr, p->ai_addrlen) < 0) {
             if (errno == EINPROGRESS)
-                print_err(generate_timestamp(), "Connecting to %s:%s failed", host, port);
+                print_err("Connecting to %s:%s failed", host, port);
             else
-                print_err(generate_timestamp(), "Connecting to %s:%s failed: %s", host, port, strerror(errno));
+                print_err("Connecting to %s:%s failed: %s", host, port, strerror(errno));
             close(client_sock);
             continue;
         }
@@ -107,9 +105,9 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
     }
     if (p == NULL) {
         if (errno == EINPROGRESS)
-            print_err(generate_timestamp(), "Connect failed");
+            print_err("Connect failed");
         else
-            print_err(generate_timestamp(), "Connect failed: %s", strerror(errno));
+            print_err("Connect failed: %s", strerror(errno));
         close(client_sock);
         freeaddrinfo(servinfo);
         return -1;
@@ -118,16 +116,16 @@ static int kevue__create_client_sock(const u8 *host, const u8 *port, int read_ti
     return client_sock;
 }
 
-static int kevue__create_client_unix_sock(u8 *path, int read_timeout, int write_timeout)
+static int kevue__create_client_unix_sock(const char *path, int read_timeout, int write_timeout)
 {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, (const char *)path, sizeof(addr.sun_path) - 1);
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
 
     int client_sock;
     if ((client_sock = socket(addr.sun_family, SOCK_STREAM, 0)) < 0) {
-        print_err(generate_timestamp(), "Creating socket failed: %s", strerror(errno));
+        print_err("Creating socket failed: %s", strerror(errno));
         return -1;
     }
     if (read_timeout > 0) {
@@ -135,7 +133,7 @@ static int kevue__create_client_unix_sock(u8 *path, int read_timeout, int write_
         tv.tv_sec = read_timeout;
         tv.tv_usec = 0;
         if (setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, (const u8 *)&tv, sizeof(tv)) < 0) {
-            print_err(generate_timestamp(), "Setting SO_RCVTIMEO option for client failed: %s", strerror(errno));
+            print_err("Setting SO_RCVTIMEO option for client failed: %s", strerror(errno));
             close(client_sock);
             return -1;
         }
@@ -145,13 +143,13 @@ static int kevue__create_client_unix_sock(u8 *path, int read_timeout, int write_
         tv.tv_sec = write_timeout;
         tv.tv_usec = 0;
         if (setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, (const u8 *)&tv, sizeof(tv)) < 0) {
-            print_err(generate_timestamp(), "Setting SO_SNDTIMEO option for client failed: %s", strerror(errno));
+            print_err("Setting SO_SNDTIMEO option for client failed: %s", strerror(errno));
             return -1;
         }
     }
     unsigned long len = offsetof(struct sockaddr_un, sun_path) + strlen(addr.sun_path) + 1;
     if (connect(client_sock, (struct sockaddr *)&addr, (socklen_t)len) < 0) {
-        print_err(generate_timestamp(), "Connecting to %s failed", addr.sun_path);
+        print_err("Connecting to %s failed", addr.sun_path);
         close(client_sock);
         return -1;
     }
@@ -160,7 +158,7 @@ static int kevue__create_client_unix_sock(u8 *path, int read_timeout, int write_
 
 static bool kevue__handle_read_exactly(KevueClient *kc, u64 n)
 {
-    kevue_buffer_grow(kc->rbuf, n);
+    buffer_grow(kc->rbuf, n);
     while (kc->rbuf->size < n) {
         i64 nr = read(kc->fd, kc->rbuf->ptr + kc->rbuf->size, n - kc->rbuf->size);
         if (nr < 0) {
@@ -182,7 +180,7 @@ static bool kevue__handle_read(KevueClient *kc)
 {
     while (true) {
         if (kc->rbuf->size >= kc->rbuf->capacity)
-            kevue_buffer_grow(kc->rbuf, kc->rbuf->capacity * 2);
+            buffer_grow(kc->rbuf, kc->rbuf->capacity * 2);
         i64 nr = read(
             kc->fd,
             kc->rbuf->ptr + kc->rbuf->size,
@@ -220,7 +218,7 @@ static bool kevue__handle_write(KevueClient *kc)
             kc->wbuf->offset += (u64)nw;
         }
     }
-    kevue_buffer_reset(kc->wbuf);
+    buffer_reset(kc->wbuf);
     return true;
 }
 
@@ -243,7 +241,7 @@ static bool kevue__make_request(KevueClient *kc, KevueRequest *req, KevueRespons
         shutdown(kc->fd, SHUT_WR);
         return false;
     }
-    kevue_buffer_reset(resp->val);
+    buffer_reset(resp->val);
     resp->val_len = 0;
     while (true) {
         if (!kevue__handle_read(kc)) {
@@ -253,7 +251,7 @@ static bool kevue__make_request(KevueClient *kc, KevueRequest *req, KevueRespons
                 resp->err_code = KEVUE_ERR_READ_FAILED;
             }
             shutdown(kc->fd, SHUT_WR);
-            kevue_buffer_reset(kc->rbuf);
+            buffer_reset(kc->rbuf);
             return false;
         }
         err = kevue_response_deserialize(resp, kc->rbuf);
@@ -263,7 +261,7 @@ static bool kevue__make_request(KevueClient *kc, KevueRequest *req, KevueRespons
 #ifdef TRACE
         kevue_response_print(resp);
 #endif
-        kevue_buffer_reset(kc->rbuf);
+        buffer_reset(kc->rbuf);
         if (err != KEVUE_ERR_OK) {
             resp->err_code = err;
             return false;
@@ -446,19 +444,19 @@ bool kevue_client_values_offset(KevueClient *kc, KevueResponse *resp, u64 offset
 
 KevueClient *kevue_client_create(KevueAllocator *ma, KevueClientConfig *conf)
 {
-    if (conf->host == NULL || conf->host[0] == '\0') conf->host = (u8 *)KEVUE_HOST;
-    if (conf->port == NULL || conf->port[0] == '\0') conf->port = (u8 *)KEVUE_PORT;
+    if (conf->host == NULL || conf->host[0] == '\0') conf->host = KEVUE_HOST;
+    if (conf->port == NULL || conf->port[0] == '\0') conf->port = KEVUE_PORT;
     if (conf->read_timeout == 0) conf->read_timeout = READ_TIMEOUT;
     if (conf->write_timeout == 0) conf->write_timeout = WRITE_TIMEOUT;
     if (!is_valid_ip(conf->host)) {
-        print_err(generate_timestamp(), "Server host is not a valid IP address");
+        print_err("Server host is not a valid IP address");
         return NULL;
     }
     if (!is_valid_port(conf->port)) {
-        print_err(generate_timestamp(), "Server port is not valid number");
+        print_err("Server port is not valid number");
         return NULL;
     }
-    KevueClient *kc = (KevueClient *)ma->malloc(sizeof(*kc), kevue_alignof(KevueClient), ma->ctx);
+    KevueClient *kc = (KevueClient *)ma->malloc(sizeof(*kc), SP_ALIGNOF(KevueClient), ma->ctx);
     if (kc == NULL) return NULL;
     if (conf->unix_path != NULL && conf->unix_path[0] != '\0') {
         kc->fd = kevue__create_client_unix_sock(conf->unix_path, conf->read_timeout, conf->write_timeout);
@@ -473,12 +471,12 @@ KevueClient *kevue_client_create(KevueAllocator *ma, KevueClientConfig *conf)
             return NULL;
         }
     }
-    kc->rbuf = kevue_buffer_create(ma, BUF_SIZE);
+    kc->rbuf = buffer_create(ma->ctx, BUF_SIZE);
     if (kc->rbuf == NULL) {
         kevue_client_destroy(kc);
         return NULL;
     }
-    kc->wbuf = kevue_buffer_create(ma, BUF_SIZE);
+    kc->wbuf = buffer_create(ma->ctx, BUF_SIZE);
     if (kc->wbuf == NULL) {
         kevue_client_destroy(kc);
         return NULL;
@@ -491,7 +489,7 @@ void kevue_client_destroy(KevueClient *kc)
 {
     if (kc == NULL) return;
     close(kc->fd);
-    kevue_buffer_destroy(kc->rbuf);
-    kevue_buffer_destroy(kc->wbuf);
+    buffer_destroy(kc->rbuf);
+    buffer_destroy(kc->wbuf);
     kc->ma->free(kc, kc->ma->ctx);
 }

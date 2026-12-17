@@ -44,11 +44,11 @@ RAYLIB_SONAME := 550
 
 ifeq ($(DEBUG),1)
   CFLAGS += -g3 -O0 -fno-omit-frame-pointer
-  CPPFLAGS += -DDEBUG -D__HASHMAP_DETERMINISTIC -DKEVUE_VALGRIND
+  CPPFLAGS += -DSP_DEBUG -D__HASHMAP_DETERMINISTIC -DSP_VALGRIND
   LDLIBS += -fno-omit-frame-pointer
   GUI_LDFLAGS += -Wl,-rpath,$(RAYLIB_PATH)/lib/
   ifeq ($(TRACE),1)
-    CPPFLAGS += -DTRACE
+    CPPFLAGS += -DSP_ARENA_TRACE -DSP_TRACE -DTRACE
   endif
 else
   CFLAGS += -O3 -flto
@@ -201,14 +201,12 @@ release:
 	$(MAKE) DEBUG=0 ASAN=0 default examples
 
 $(BIN)/kevue-test-fill-server: | $(BIN)
-	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_fill_server.c -o $(BIN)/kevue-test-fill-server -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_fill_server.c -o $(BIN)/kevue-test-fill-server -DSP_VALGRIND -DSP_DEBUG $(MAFLAGS) $(MALIBS)
 
 tests: $(BIN)/kevue-test-fill-server  | $(BIN)
-	$(CC) -g3 -fsanitize=thread,undefined -I$(INCLUDE) -I$(LIB) $(TESTS)/test_crash_threaded_hashmap.c -o $(BIN)/kevue-test-crash-threaded-hashmap -DDEBUG $(MAFLAGS) $(MALIBS)
-	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_request_deserialize.c -o $(BIN)/kevue-test-request-deserialize -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
-	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_string.c -o $(BIN)/kevue-test-string -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
-	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_get_request.c -o $(BIN)/kevue-test-get-request -DKEVUE_VALGRIND -DDEBUG $(MAFLAGS) $(MALIBS)
-	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_arena.c -o $(BIN)/kevue-test-arena -DKEVUE_VALGRIND -DDEBUG -DUSE_ARENA
+	$(CC) -g3 -fsanitize=thread,undefined -I$(INCLUDE) -I$(LIB) $(TESTS)/test_crash_threaded_hashmap.c -o $(BIN)/kevue-test-crash-threaded-hashmap -DSP_DEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_request_deserialize.c -o $(BIN)/kevue-test-request-deserialize -DSP_VALGRIND -DSP_DEBUG $(MAFLAGS) $(MALIBS)
+	$(CC) -g3 -I$(INCLUDE) -I$(LIB) $(TESTS)/test_get_request.c -o $(BIN)/kevue-test-get-request -DSP_VALGRIND -DSP_DEBUG $(MAFLAGS) $(MALIBS)
 
 
 $(BIN)/kevue-bench-server: | $(BIN)
@@ -261,7 +259,7 @@ FUZZ_SEEDS_BASE := $(PROJDIR)/fuzz/seeds
 FUZZ_DICT_BASE  := $(PROJDIR)/fuzz/dict
 FUZZ_HARNESS 	:= $(wildcard $(PROJDIR)/fuzz/harness/*.c)
 FUZZ_NAMES   	:= $(patsubst $(PROJDIR)/fuzz/harness/%.c,%,$(FUZZ_HARNESS))
-FUZZ_OBJS_NAMES := protocol.o buffer.o allocator.o
+FUZZ_OBJS_NAMES := protocol.o common.o allocator.o
 FUZZ_OBJECTS    := $(addprefix $(FUZZ_BUILD)/,$(FUZZ_OBJS_NAMES))
 
 .PHONY: fuzz-dirs

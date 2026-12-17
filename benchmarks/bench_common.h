@@ -28,3 +28,5 @@
 #else
 #include "../src/allocator.c"
 #endif
+
+#include "../src/common.c"

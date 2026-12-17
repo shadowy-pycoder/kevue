@@ -21,9 +21,7 @@
 
 #include <stdbool.h>
 
-#include <allocator.h>
-#include <buffer.h>
-#include <kevue_types.h>
+#include <common.h>
 
 /**
  * @typedef HashMap

@@ -21,17 +21,17 @@
 
 #include <netinet/in.h>
 
-#include <allocator.h>
+#include <common.h>
 #include <protocol.h>
 
 typedef struct KevueClient KevueClient;
 
 typedef struct KevueClientConfig {
-    u8 *host; // defaults to KEVUE_HOST
-    u8 *port; // defaults to KEVUE_PORT
-    u8 *unix_path; // defaults to KEVUE_UNIX_SOCK_PATH
-    int read_timeout; // defaults to READ_TIMEOUT
-    int write_timeout; // defaults to WRITE_TIMEOUT
+    const char *host; // defaults to KEVUE_HOST
+    const char *port; // defaults to KEVUE_PORT
+    const char *unix_path; // defaults to KEVUE_UNIX_SOCK_PATH
+    int         read_timeout; // defaults to READ_TIMEOUT
+    int         write_timeout; // defaults to WRITE_TIMEOUT
 } KevueClientConfig;
 
 /**

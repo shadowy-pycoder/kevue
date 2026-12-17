@@ -14,11 +14,10 @@
  * limitations under the License.
  */
 // clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_server.c -o ./bin/kevue-bench-server -DUSE_TCMALLOC -ltcmalloc
-#include "../src/buffer.c"
-#include "../src/client.c"
-#include "../src/common.c"
-#include "../src/protocol.c"
 #include "bench_common.h"
+
+#include "../src/client.c"
+#include "../src/protocol.c"
 
 #define NUM_ENTRIES (1024 * 1024 * 10UL)
 
@@ -35,14 +34,14 @@ int main(void)
 {
     KevueClientConfig conf = { 0 };
 #if defined(USE_ARENA)
-    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(SP_ARENA_RESERVE_SIZE_DEFAULT, SP_ARENA_COMMIT_SIZE_DEFAULT);
     KevueAllocator *ma = &arena_ma;
 #else
     KevueAllocator *ma = kevue_allocator();
 #endif
     KevueClient *kc = kevue_client_create(ma, &conf);
     if (kc == NULL) exit(EXIT_FAILURE);
-    KevueResponse *resp = (KevueResponse *)kc->ma->malloc(sizeof(*resp), kevue_alignof(KevueResponse), kc->ma->ctx);
+    KevueResponse *resp = (KevueResponse *)kc->ma->malloc(sizeof(*resp), SP_ALIGNOF(KevueResponse), kc->ma->ctx);
     if (!kevue_client_hello(kc, resp)) {
         printf("%s\n", kevue_error_code_to_string[resp->err_code]);
         kc->ma->free(resp, kc->ma->ctx);
@@ -65,7 +64,7 @@ int main(void)
     }
     u64 finish = nsec_now();
     if (op_failed) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -88,7 +87,7 @@ int main(void)
     }
     finish = nsec_now();
     if (op_failed) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -100,7 +99,7 @@ int main(void)
     printf("Fetching %zu items...\n", NUM_ENTRIES);
     start = nsec_now();
     if (!kevue_client_items(kc, resp)) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -110,7 +109,7 @@ int main(void)
     printf("Fetching %zu keys...\n", NUM_ENTRIES);
     start = nsec_now();
     if (!kevue_client_keys(kc, resp)) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -120,7 +119,7 @@ int main(void)
     printf("Fetching %zu values...\n", NUM_ENTRIES);
     start = nsec_now();
     if (!kevue_client_values(kc, resp)) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -130,7 +129,7 @@ int main(void)
     printf("Counting %zu entries...\n", NUM_ENTRIES);
     start = nsec_now();
     if (!kevue_client_count(kc, resp)) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -151,7 +150,7 @@ int main(void)
     }
     finish = nsec_now();
     if (op_failed) {
-        kevue_buffer_destroy(resp->val);
+        buffer_destroy(resp->val);
         kc->ma->free(resp, kc->ma->ctx);
         kevue_client_destroy(kc);
         exit(EXIT_FAILURE);
@@ -160,7 +159,7 @@ int main(void)
     elapsed_sec = (f64)elapsed_ns * 1e-9;
     req_sec = NUM_ENTRIES / elapsed_sec;
     printf("Deleting %zu items takes: %.9fs (%.2f req/sec)\n", NUM_ENTRIES, elapsed_sec, req_sec);
-    kevue_buffer_destroy(resp->val);
+    buffer_destroy(resp->val);
     kc->ma->free(resp, kc->ma->ctx);
     kevue_client_destroy(kc);
     return 0;

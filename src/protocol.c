@@ -24,7 +24,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include <buffer.h>
 #include <common.h>
 #include <protocol.h>
 
@@ -239,32 +238,32 @@ KevueErr kevue_request_serialize(KevueRequest *req, Buffer *buf)
         if (req->val_len == 0) return KEVUE_ERR_LEN_INVALID;
         req->total_len += (u32)sizeof(req->val_len) + req->val_len * (u32)sizeof(*req->val.ptr);
     }
-    kevue_buffer_grow(buf, req->total_len);
-    kevue_buffer_append(buf, KEVUE_MAGIC_BYTE, KEVUE_MAGIC_BYTE_SIZE);
+    buffer_grow(buf, req->total_len);
+    buffer_append(buf, KEVUE_MAGIC_BYTE, KEVUE_MAGIC_BYTE_SIZE);
     u32 tl = htobe32(req->total_len);
-    kevue_buffer_append(buf, &tl, sizeof(req->total_len));
-    kevue_buffer_append(buf, &req->cmd_len, sizeof(req->cmd_len));
-    kevue_buffer_append(buf, kevue_command_to_string[req->cmd], req->cmd_len);
+    buffer_append(buf, &tl, sizeof(req->total_len));
+    buffer_append(buf, &req->cmd_len, sizeof(req->cmd_len));
+    buffer_append(buf, kevue_command_to_string[req->cmd], req->cmd_len);
     u16 kl = htobe16(req->key_len);
-    kevue_buffer_append(buf, &kl, sizeof(req->key_len));
+    buffer_append(buf, &kl, sizeof(req->key_len));
     if (req->key_len > 0) {
         if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
             u64 k = htobe64(req->key.num);
-            kevue_buffer_append(buf, &k, req->key_len);
+            buffer_append(buf, &k, req->key_len);
         } else {
             if (req->key.ptr == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
-            kevue_buffer_append(buf, req->key.ptr, req->key_len);
+            buffer_append(buf, req->key.ptr, req->key_len);
         }
     }
     if (req->val_len > 0) {
         u16 vl = htobe16(req->val_len);
-        kevue_buffer_append(buf, &vl, sizeof(req->val_len));
+        buffer_append(buf, &vl, sizeof(req->val_len));
         if (req->cmd == ITEMS || req->cmd == KEYS || req->cmd == VALUES) {
             u64 v = htobe64(req->val.num);
-            kevue_buffer_append(buf, &v, req->val_len);
+            buffer_append(buf, &v, req->val_len);
         } else {
             if (req->val.ptr == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
-            kevue_buffer_append(buf, req->val.ptr, req->val_len);
+            buffer_append(buf, req->val.ptr, req->val_len);
         }
     }
     return KEVUE_ERR_OK;
@@ -347,7 +346,7 @@ KevueErr kevue_response_deserialize(KevueResponse *resp, Buffer *buf)
     // parse value
     if (resp->val_len > 0) {
         if (buf->offset + resp->val_len > resp->total_len || buf->offset + resp->val_len > buf->size) return KEVUE_ERR_LEN_INVALID;
-        if (resp->val == NULL) resp->val = kevue_buffer_create(buf->ma, resp->val_len * 2);
+        if (resp->val == NULL) resp->val = buffer_create(buf->ctx, resp->val_len * 2);
         // NOTE: add fatal error for situations like oom
         if (resp->val == NULL) return KEVUE_ERR_OPERATION;
         if (resp->cmd == COUNT) {
@@ -356,27 +355,27 @@ KevueErr kevue_response_deserialize(KevueResponse *resp, Buffer *buf)
             if (buf->offset + v_size > resp->total_len || buf->offset + v_size > buf->size) return KEVUE_ERR_LEN_INVALID;
             memcpy(&v, buf->ptr + buf->offset, v_size);
             v = be64toh(v);
-            kevue_buffer_write(resp->val, &v, v_size);
-            kevue_buffer_append(resp->val, buf->ptr + buf->offset + v_size, resp->val_len - v_size);
+            buffer_write(resp->val, &v, v_size);
+            buffer_append(resp->val, buf->ptr + buf->offset + v_size, resp->val_len - v_size);
         } else if (resp->cmd == ITEMS || resp->cmd == KEYS || resp->cmd == VALUES) {
             u64 v;
             u64 v_size = sizeof(v);
-            kevue_buffer_reset(resp->val);
+            buffer_reset(resp->val);
             while (buf->offset < buf->size) { // TODO: check this condition for robustness
                 // parse len to host endianness
                 if (buf->offset + v_size > resp->total_len || buf->offset + v_size > buf->size) return KEVUE_ERR_LEN_INVALID;
                 memcpy(&v, buf->ptr + buf->offset, v_size);
                 v = be64toh(v);
-                kevue_buffer_append(resp->val, &v, v_size);
+                buffer_append(resp->val, &v, v_size);
                 buf->offset += v_size;
 
                 // append value as is
                 if (buf->offset + v > resp->total_len || buf->offset + v > buf->size) return KEVUE_ERR_LEN_INVALID;
-                kevue_buffer_append(resp->val, buf->ptr + buf->offset, v);
+                buffer_append(resp->val, buf->ptr + buf->offset, v);
                 buf->offset += v;
             }
         } else {
-            kevue_buffer_write(resp->val, buf->ptr + buf->offset, resp->val_len);
+            buffer_write(resp->val, buf->ptr + buf->offset, resp->val_len);
         }
         buf->offset += resp->val_len;
     }
@@ -396,16 +395,16 @@ KevueErr kevue_response_serialize(KevueResponse *resp, Buffer *buf)
         if (resp->val == NULL) return KEVUE_ERR_PAYLOAD_INVALID;
         resp->total_len += resp->val_len * sizeof(*resp->val->ptr);
     }
-    kevue_buffer_grow(buf, resp->total_len);
-    kevue_buffer_append(buf, KEVUE_MAGIC_BYTE, KEVUE_MAGIC_BYTE_SIZE);
+    buffer_grow(buf, resp->total_len);
+    buffer_append(buf, KEVUE_MAGIC_BYTE, KEVUE_MAGIC_BYTE_SIZE);
     u64 tl = htobe64(resp->total_len);
-    kevue_buffer_append(buf, &tl, sizeof(resp->total_len));
-    kevue_buffer_append(buf, &resp->cmd_len, sizeof(resp->cmd_len));
-    kevue_buffer_append(buf, kevue_command_to_string[resp->cmd], resp->cmd_len);
+    buffer_append(buf, &tl, sizeof(resp->total_len));
+    buffer_append(buf, &resp->cmd_len, sizeof(resp->cmd_len));
+    buffer_append(buf, kevue_command_to_string[resp->cmd], resp->cmd_len);
     u8 ec = (u8)resp->err_code;
-    kevue_buffer_append(buf, &ec, sizeof(u8));
+    buffer_append(buf, &ec, sizeof(u8));
     u64 vl = htobe64(resp->val_len);
-    kevue_buffer_append(buf, &vl, sizeof(resp->val_len));
+    buffer_append(buf, &vl, sizeof(resp->val_len));
     if (resp->val_len > 0) {
         if (resp->cmd == COUNT) {
             u64 v;
@@ -413,8 +412,8 @@ KevueErr kevue_response_serialize(KevueResponse *resp, Buffer *buf)
             if (resp->val_len < v_size || resp->val->size < v_size) return KEVUE_ERR_LEN_INVALID;
             memcpy(&v, resp->val->ptr, v_size);
             v = htobe64(v);
-            kevue_buffer_append(buf, &v, v_size);
-            kevue_buffer_append(buf, resp->val->ptr + v_size, resp->val_len - v_size);
+            buffer_append(buf, &v, v_size);
+            buffer_append(buf, resp->val->ptr + v_size, resp->val_len - v_size);
         } else if (resp->cmd == ITEMS || resp->cmd == KEYS || resp->cmd == VALUES) {
             u64 v, saved_v;
             u64 v_size = sizeof(v);
@@ -424,15 +423,15 @@ KevueErr kevue_response_serialize(KevueResponse *resp, Buffer *buf)
                 memcpy(&v, resp->val->ptr + resp->val->offset, v_size);
                 saved_v = v;
                 v = htobe64(v);
-                kevue_buffer_append(buf, &v, v_size);
+                buffer_append(buf, &v, v_size);
                 resp->val->offset += v_size;
 
                 if (resp->val->offset + saved_v > resp->total_len) return KEVUE_ERR_LEN_INVALID;
-                kevue_buffer_append(buf, resp->val->ptr + resp->val->offset, saved_v);
+                buffer_append(buf, resp->val->ptr + resp->val->offset, saved_v);
                 resp->val->offset += saved_v;
             }
         } else {
-            kevue_buffer_append(buf, resp->val->ptr, resp->val_len);
+            buffer_append(buf, resp->val->ptr, resp->val_len);
         }
     }
     return KEVUE_ERR_OK;
@@ -450,7 +449,7 @@ void kevue_response_print(KevueResponse *resp)
     if (resp->val_len > 0) {
         fprintf(stdout, "\tValue Length: %lu\n", resp->val_len);
         fputs("\tValue: ", stdout);
-        kevue_buffer_print_hex(resp->val);
+        buffer_print_hex(resp->val);
     }
     fflush(stdout);
 }

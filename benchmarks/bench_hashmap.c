@@ -14,10 +14,10 @@
  * limitations under the License.
  */
 // clang -O3 -flto -march=native -Iinclude -Ilib ./src/allocator.c ./benchmarks/bench_hashmap.c -o ./bin/kevue-bench-hashmap -DUSE_TCMALLOC -ltcmalloc
-#include "../src/buffer.c"
-#include "../src/common.c"
-#include "../src/threaded_hashmap.c"
+
 #include "bench_common.h"
+
+#include "../src/threaded_hashmap.c"
 
 #define NUM_ENTRIES (1024 * 1024 * 10UL)
 
@@ -33,7 +33,7 @@ static inline u64 splitmix64(u64 *state)
 int main(void)
 {
 #if defined(USE_ARENA)
-    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(SP_ARENA_RESERVE_SIZE_DEFAULT, SP_ARENA_COMMIT_SIZE_DEFAULT);
     KevueAllocator *ma = &arena_ma;
 #else
     KevueAllocator *ma = kevue_allocator();
@@ -65,7 +65,7 @@ int main(void)
     printf("Getting %zu items...\n", NUM_ENTRIES);
     op_failed = false;
     start = nsec_now();
-    Buffer *buf = kevue_buffer_create(ma, BUF_SIZE);
+    Buffer *buf = buffer_create(ma, BUF_SIZE);
     rng = 1;
     for (u64 i = 0; i < NUM_ENTRIES; i++) {
         u64 key = splitmix64(&rng);
@@ -77,7 +77,7 @@ int main(void)
     finish = nsec_now();
     if (op_failed) {
         kevue__hm_threaded_destroy(hm);
-        kevue_buffer_destroy(buf);
+        buffer_destroy(buf);
         exit(EXIT_FAILURE);
     }
     elapsed_ns = finish - start;
@@ -86,31 +86,31 @@ int main(void)
     ns_op = elapsed_ns / NUM_ENTRIES;
     printf("Getting %zu items takes: %.9fs (%.2f op/sec %lu ns/op)\n", NUM_ENTRIES, elapsed_sec, req_sec, ns_op);
     printf("Fetching %zu items...\n", NUM_ENTRIES);
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     start = nsec_now();
     if (!kevue__hm_threaded_items(hm, buf)) {
         kevue__hm_threaded_destroy(hm);
-        kevue_buffer_destroy(buf);
+        buffer_destroy(buf);
         exit(EXIT_FAILURE);
     }
     finish = nsec_now();
     printf("Fetching %zu items takes: %.9fs\n", NUM_ENTRIES, (f64)(finish - start) * 1e-9);
     printf("Fetching %zu keys...\n", NUM_ENTRIES);
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     start = nsec_now();
     if (!kevue__hm_threaded_keys(hm, buf)) {
         kevue__hm_threaded_destroy(hm);
-        kevue_buffer_destroy(buf);
+        buffer_destroy(buf);
         exit(EXIT_FAILURE);
     }
     finish = nsec_now();
     printf("Fetching %zu keys takes: %.9fs\n", NUM_ENTRIES, (f64)(finish - start) * 1e-9);
     printf("Fetching %zu values...\n", NUM_ENTRIES);
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     start = nsec_now();
     if (!kevue__hm_threaded_values(hm, buf)) {
         kevue__hm_threaded_destroy(hm);
-        kevue_buffer_destroy(buf);
+        buffer_destroy(buf);
         exit(EXIT_FAILURE);
     }
     finish = nsec_now();
@@ -134,7 +134,7 @@ int main(void)
     finish = nsec_now();
     if (op_failed) {
         kevue__hm_threaded_destroy(hm);
-        kevue_buffer_destroy(buf);
+        buffer_destroy(buf);
         exit(EXIT_FAILURE);
     }
     elapsed_ns = finish - start;
@@ -143,6 +143,6 @@ int main(void)
     ns_op = elapsed_ns / NUM_ENTRIES;
     printf("Deleting %zu items takes: %.9fs (%.2f op/sec %lu ns/op)\n", NUM_ENTRIES, elapsed_sec, req_sec, ns_op);
     kevue__hm_threaded_destroy(hm);
-    kevue_buffer_destroy(buf);
+    buffer_destroy(buf);
     return 0;
 }

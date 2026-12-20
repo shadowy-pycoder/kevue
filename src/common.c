@@ -18,16 +18,10 @@
  * @brief Helper functions implementation.
  */
 #include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <sys/random.h>
 #include <sys/socket.h>
-#include <sys/types.h>
-#include <threads.h>
-#include <time.h>
 
+#define SP_BUFFER_IMPLEMENTATION
+#define SP_UTILS_IMPLEMENTATION
 #include <common.h>
 
 // https://beej.us/guide/bgnet/html/split/slightly-advanced-techniques.html#poll
@@ -73,73 +67,4 @@ u16 ntohs2(void *addr)
         return 0;
     }
     return ntohs(port);
-}
-
-u64 round_up_pow2(u64 x)
-{
-    if (x <= 1)
-        return 1;
-
-    x--;
-    x |= x >> 1;
-    x |= x >> 2;
-    x |= x >> 4;
-    x |= x >> 8;
-    x |= x >> 16;
-#if SIZE_MAX > UINT32_MAX
-    x |= x >> 32;
-#endif
-    return x + 1;
-}
-
-bool random_u64(u64 *x)
-{
-    i64 n;
-    do {
-        n = getrandom(x, sizeof(*x), 0);
-    } while (n < 0 && errno == EINTR);
-
-    if (n != sizeof(*x)) return false;
-
-    return true;
-}
-
-u64 nsec_now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
-    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
-}
-
-const u8 *generate_timestamp(void)
-{
-    static thread_local u8 buf[32];
-
-    struct timespec ts;
-    struct tm       tm;
-
-    clock_gettime(CLOCK_REALTIME, &ts);
-    gmtime_r(&ts.tv_sec, &tm);
-
-    u64 n = strftime((char *)buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-    snprintf((char *)buf + n, sizeof(buf) - n, ".%09ldZ", ts.tv_nsec);
-
-    return buf;
-}
-
-bool is_valid_port(u8 *port)
-{
-    char         *end;
-    unsigned long val;
-    errno = 0;
-    val = strtoul((const char *)port, &end, 10);
-    if (errno) return false;
-    if ((u8 *)end == port || *end != '\0') return false;
-    if (val == 0 || val > 65535) return false;
-    return true;
-}
-
-bool is_valid_ip(const u8 *addr)
-{
-    return inet_pton(AF_INET, (const char *)addr, &(struct in_addr) {}) == 1 || inet_pton(AF_INET6, (const char *)addr, &(struct in6_addr) {}) == 1;
 }

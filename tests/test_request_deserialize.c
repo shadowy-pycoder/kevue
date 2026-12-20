@@ -19,10 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "../src/buffer.c"
-#include "../src/common.c"
-#include "../src/protocol.c"
 #include "tests_common.h"
+
+#include "../src/protocol.c"
 
 u8 data[] = {
     0x22, // magic byte
@@ -53,39 +52,39 @@ int main()
 {
     KevueRequest req = { 0 };
 #if defined(USE_ARENA)
-    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(KEVUE_ARENA_RESERVE_SIZE_DEFAULT, KEVUE_ARENA_COMMIT_SIZE_DEFAULT);
+    KevueAllocator  arena_ma = kevue_allocator_from_arena_sizes(SP_ARENA_RESERVE_SIZE_DEFAULT, SP_ARENA_COMMIT_SIZE_DEFAULT);
     KevueAllocator *ma = &arena_ma;
 #else
     KevueAllocator *ma = kevue_allocator();
 #endif
-    Buffer *buf = kevue_buffer_create(ma, 64);
+    Buffer *buf = buffer_create(ma, 64);
     assert(buf != NULL);
-    kevue_buffer_write(buf, data, sizeof(data));
+    buffer_write(buf, data, sizeof(data));
     KevueErr err = kevue_request_deserialize(&req, buf);
     assert(err == KEVUE_ERR_OK);
     kevue_request_print(&req);
     printf("\n");
 
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     memset(&req, 0, sizeof(req));
-    kevue_buffer_write(buf, malformed_data, sizeof(malformed_data));
+    buffer_write(buf, malformed_data, sizeof(malformed_data));
     err = kevue_request_deserialize(&req, buf);
     printf("%s\n", kevue_error_code_to_string[err]);
     printf("\n");
     assert(err == KEVUE_ERR_LEN_INVALID);
 
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     memset(&req, 0, sizeof(req));
-    kevue_buffer_write(buf, garbage, sizeof(garbage));
+    buffer_write(buf, garbage, sizeof(garbage));
     err = kevue_request_deserialize(&req, buf);
     printf("%s\n", kevue_error_code_to_string[err]);
     printf("\n");
     assert(err == KEVUE_ERR_MAGIC_BYTE_INVALID);
 
-    kevue_buffer_reset(buf);
+    buffer_reset(buf);
     memset(&req, 0, sizeof(req));
     for (u64 i = 0; i < sizeof(data) / sizeof(data[0]); i++) {
-        kevue_buffer_append(buf, &data[i], sizeof(data[0]));
+        buffer_append(buf, &data[i], sizeof(data[0]));
         err = kevue_request_deserialize(&req, buf);
         if (err == KEVUE_ERR_INCOMPLETE_READ) continue;
         if (err != KEVUE_ERR_OK) exit(EXIT_FAILURE);

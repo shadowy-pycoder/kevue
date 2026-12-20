@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 #pragma once
+
 #if (defined(USE_TCMALLOC) + defined(USE_JEMALLOC) + defined(USE_MIMALLOC) + defined(USE_ARENA)) > 1
 #error "You can define only one memory allocator at a time"
 #endif
@@ -28,3 +29,5 @@
 #else
 #include "../src/allocator.c"
 #endif
+
+#include "../src/common.c"

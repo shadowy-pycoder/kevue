@@ -31,10 +31,8 @@
 #include <flag.h>
 #include <linenoise.h>
 
-#include <buffer.h>
 #include <client.h>
 #include <common.h>
-#include <kevue_string.h>
 
 #define PING_INTERVAL_SECONDS 15
 #define PROMPT_LENGTH         256
@@ -50,6 +48,7 @@ typedef struct KevueClientParseResult {
     Buffer      *value;
 } KevueClientParseResult;
 
+static bool is_space(u8 c);
 static void kevue__usage(FILE *stream);
 static void kevue__info(FILE *stream);
 static bool parse_u64(const u8 *s, size_t len, u64 *out);
@@ -59,6 +58,11 @@ static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buf
 static void kevue__client_parse_result_destroy(KevueAllocator *ma, KevueClientParseResult *pr);
 static void kevue__completion(const char *buf, linenoiseCompletions *lc);
 static char *kevue__hints(const char *buf, int *color, int *bold);
+
+static bool is_space(u8 c)
+{
+    return (c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == '\v');
+}
 
 static void kevue__usage(FILE *stream)
 {
@@ -75,24 +79,24 @@ static void kevue__info(FILE *stream)
            "| | / ) _  ) | | | | | |/ _  )\n"
            "| |< ( (/ / \\ V /| |_| ( (/ / \n"
            "|_| \\_)____) \\_/  \\____|\\____)\n");
-    fprintf(stream, "kevue-cli v%s (built for %s %s)\n", VERSION, OS, ARCH);
+    fprintf(stream, "kevue-cli v%s (built for %s %s)\n", VERSION, SP_OS, SP_ARCH);
     fprintf(stream, "GitHub: https://github.com/shadowy-pycoder/kevue\n\n");
 }
 
 static bool kevue__parse_chunk(Buffer *buf, Buffer *out)
 {
-    char c = (char)kevue_buffer_peek_byte(buf);
+    char c = (char)buffer_peek_byte(buf);
     switch (c) {
     case '"':
     case '\'':
     case '`':
-        kevue_buffer_read_advance(buf);
-        kevue_buffer_read_until(buf, out, c);
-        if (kevue_buffer_peek_byte(buf) != c) return false;
-        kevue_buffer_read_advance(buf);
+        buffer_read_advance(buf);
+        buffer_read_until(buf, out, c);
+        if (buffer_peek_byte(buf) != c) return false;
+        buffer_read_advance(buf);
         break;
     default:
-        kevue_buffer_read_until(buf, out, ' ');
+        buffer_read_until(buf, out, ' ');
     }
     return true;
 }
@@ -114,7 +118,7 @@ static bool parse_u64(const u8 *s, size_t len, u64 *out)
 
 static void kevue__trim_left(Buffer *buf)
 {
-    while (is_space((u8)kevue_buffer_peek_byte(buf))) kevue_buffer_read_advance(buf);
+    while (is_space((u8)buffer_peek_byte(buf))) buffer_read_advance(buf);
 }
 
 static void kevue__completion(const char *buf, linenoiseCompletions *lc)
@@ -202,17 +206,17 @@ static char *kevue__hints(const char *buf, int *color, int *bold)
 static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buffer *buf)
 {
     // TODO: improve command dispatching
-    KevueClientParseResult *pr = (KevueClientParseResult *)ma->malloc(sizeof(KevueClientParseResult), kevue_alignof(KevueClientParseResult), ma->ctx);
+    KevueClientParseResult *pr = (KevueClientParseResult *)ma->malloc(sizeof(KevueClientParseResult), SP_ALIGNOF(KevueClientParseResult), ma->ctx);
     if (pr == NULL) return NULL;
     memset(pr, 0, sizeof(*pr));
-    pr->key = kevue_buffer_create(ma, BUF_SIZE);
+    pr->key = buffer_create(ma->ctx, BUF_SIZE);
     if (pr->key == NULL) {
         fprintf(stdout, "(error): Out of memory\n");
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue__trim_left(buf);
-    if (kevue_buffer_at_eof(buf)) {
+    if (buffer_at_eof(buf)) {
         fprintf(stdout, "(error): Wrong arguments\n");
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
@@ -279,12 +283,12 @@ static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buf
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
-    if (kevue_buffer_at_eof(buf) && (pr->cmd != PING && pr->cmd != COUNT && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES)) {
+    if (buffer_at_eof(buf) && (pr->cmd != PING && pr->cmd != COUNT && pr->cmd != ITEMS && pr->cmd != KEYS && pr->cmd != VALUES)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
-    kevue_buffer_reset(pr->key);
+    buffer_reset(pr->key);
     // parse first argument
     offset = buf->offset;
     if (!kevue__parse_chunk(buf, pr->key)) {
@@ -305,7 +309,7 @@ static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buf
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
-    if (kevue_buffer_at_eof(buf)) {
+    if (buffer_at_eof(buf)) {
         if (pr->cmd == SET) {
             fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
             kevue__client_parse_result_destroy(ma, pr);
@@ -319,20 +323,20 @@ static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buf
             return NULL;
         }
     }
-    pr->value = kevue_buffer_create(ma, BUF_SIZE);
+    pr->value = buffer_create(ma->ctx, BUF_SIZE);
     if (pr->value == NULL) {
         fprintf(stdout, "(error): Out of memory\n");
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
-    kevue_buffer_reset(pr->value);
+    buffer_reset(pr->value);
     if (!kevue__parse_chunk(buf, pr->value)) {
         fprintf(stdout, "(error): Wrong arguments\n");
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
     }
     kevue__trim_left(buf);
-    if (!kevue_buffer_at_eof(buf)) {
+    if (!buffer_at_eof(buf)) {
         fprintf(stdout, "(error): Wrong number of arguments for '%s' command\n", kevue_command_to_string[pr->cmd]);
         kevue__client_parse_result_destroy(ma, pr);
         return NULL;
@@ -342,8 +346,8 @@ static KevueClientParseResult *kevue__parse_command_line(KevueAllocator *ma, Buf
 
 static void kevue__client_parse_result_destroy(KevueAllocator *ma, KevueClientParseResult *pr)
 {
-    kevue_buffer_destroy(pr->key);
-    kevue_buffer_destroy(pr->value);
+    buffer_destroy(pr->key);
+    buffer_destroy(pr->value);
     ma->free(pr, ma->ctx);
 }
 
@@ -383,14 +387,14 @@ int main(int argc, char **argv)
 #endif
     KevueClient *kc = kevue_client_create(ma, &conf);
     if (kc == NULL) goto client_setup_failed;
-    KevueResponse *resp = (KevueResponse *)ma->malloc(sizeof(*resp), kevue_alignof(KevueResponse), ma->ctx);
+    KevueResponse *resp = (KevueResponse *)ma->malloc(sizeof(*resp), SP_ALIGNOF(KevueResponse), ma->ctx);
     if (resp == NULL) {
         kevue_client_destroy(kc);
         goto client_setup_failed;
     }
     memset(resp, 0, sizeof(*resp));
     if (!kevue_client_hello(kc, resp)) {
-        print_err(generate_timestamp(), "%s", kevue_error_code_to_string[resp->err_code]);
+        print_err("%s", kevue_error_code_to_string[resp->err_code]);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
         goto client_setup_failed;
@@ -398,14 +402,14 @@ int main(int argc, char **argv)
     struct epoll_event events[MAX_EVENTS] = { 0 };
     int                epfd = epoll_create1(0);
     if (epfd < 0) {
-        print_err(generate_timestamp(), "Creating epoll file descriptor failed %s", strerror(errno));
+        print_err("Creating epoll file descriptor failed %s", strerror(errno));
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
         goto client_setup_failed;
     }
     int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
     if (tfd < 0) {
-        print_err(generate_timestamp(), "Creating timer socket failed: %s", strerror(errno));
+        print_err("Creating timer socket failed: %s", strerror(errno));
         close(epfd);
         ma->free(resp, ma->ctx);
         kevue_client_destroy(kc);
@@ -415,7 +419,7 @@ int main(int argc, char **argv)
     timer.it_value.tv_sec = PING_INTERVAL_SECONDS;
     timer.it_interval.tv_sec = PING_INTERVAL_SECONDS;
     if (timerfd_settime(tfd, 0, &timer, NULL) < 0) {
-        print_err(generate_timestamp(), "Setting timer failed: %s", strerror(errno));
+        print_err("Setting timer failed: %s", strerror(errno));
         close(epfd);
         close(tfd);
         ma->free(resp, ma->ctx);
@@ -426,7 +430,7 @@ int main(int argc, char **argv)
     ev.data.fd = tfd;
     ev.events = EPOLLIN;
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, tfd, &ev) < 0) {
-        print_err(generate_timestamp(), "Adding timer socket to epoll failed: %s", strerror(errno));
+        print_err("Adding timer socket to epoll failed: %s", strerror(errno));
         close(epfd);
         close(tfd);
         ma->free(resp, ma->ctx);
@@ -441,9 +445,9 @@ int main(int argc, char **argv)
     kevue__info(stdout);
     bool unix = conf.unix_path != NULL && conf.unix_path[0] != '\0';
     if (unix) {
-        print_info(generate_timestamp(), "[PID: %d] Connected to %s", getpid(), conf.unix_path);
+        print_info("[PID: %d] Connected to %s", getpid(), conf.unix_path);
     } else {
-        print_info(generate_timestamp(), "[PID: %d] Connected to %s:%s", getpid(), conf.host, conf.port);
+        print_info("[PID: %d] Connected to %s:%s", getpid(), conf.host, conf.port);
     }
     char prompt[PROMPT_LENGTH];
     int  n;
@@ -453,9 +457,9 @@ int main(int argc, char **argv)
         n = snprintf(prompt, PROMPT_LENGTH - 1, "%s:%s> ", conf.host, conf.port);
     }
     prompt[n] = '\0';
-    Buffer *cmdline = kevue_buffer_create(ma, BUF_SIZE);
+    Buffer *cmdline = buffer_create(ma->ctx, BUF_SIZE);
     if (cmdline == NULL) {
-        print_err(generate_timestamp(), "Creating buffer for command line failed");
+        print_err("Creating buffer for command line failed");
         close(epfd);
         close(tfd);
         ma->free(resp, ma->ctx);
@@ -540,11 +544,11 @@ int main(int argc, char **argv)
             free(line);
             goto client_close;
         }
-        kevue_buffer_write(cmdline, line, strlen(line));
+        buffer_write(cmdline, line, strlen(line));
         KevueClientParseResult *pr = kevue__parse_command_line(temp, cmdline);
         if (pr == NULL) {
             free(line);
-            kevue_buffer_reset(cmdline);
+            buffer_reset(cmdline);
             continue;
         }
         linenoiseHide(&ls);
@@ -768,38 +772,38 @@ int main(int argc, char **argv)
         }
     reset_cmdline:
         fflush(stdout);
-        kevue_buffer_reset(cmdline);
+        buffer_reset(cmdline);
         kevue__client_parse_result_destroy(temp, pr);
         linenoiseHistoryAdd(line); // Add to the history.
         linenoiseHistorySave(HISTORY_PATH); /* Save the history on disk. */
         free(line);
 #if defined(USE_ARENA)
-        kevue_arena_clear(temp->ctx);
+        arena_clear(temp->ctx);
 #endif
     }
 client_close:
     close(epfd);
     close(tfd);
-    kevue_buffer_destroy(cmdline);
-    kevue_buffer_destroy(resp->val);
+    buffer_destroy(cmdline);
+    buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
 #if defined(USE_ARENA)
-    kevue_arena_destroy(ma->ctx);
-    kevue_arena_destroy(temp->ctx);
+    arena_destroy(ma->ctx);
+    arena_destroy(temp->ctx);
 #endif
     exit(EXIT_SUCCESS);
 client_close_fail:
     close(epfd);
     close(tfd);
-    kevue_buffer_destroy(cmdline);
-    kevue_buffer_destroy(resp->val);
+    buffer_destroy(cmdline);
+    buffer_destroy(resp->val);
     ma->free(resp, ma->ctx);
     kevue_client_destroy(kc);
 client_setup_failed:
 #if defined(USE_ARENA)
-    kevue_arena_destroy(ma->ctx);
-    kevue_arena_destroy(temp->ctx);
+    arena_destroy(ma->ctx);
+    arena_destroy(temp->ctx);
 #endif
     exit(EXIT_FAILURE);
 }

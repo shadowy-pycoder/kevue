@@ -13,13 +13,13 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include <allocator.h>
-#include <buffer.h>
 #include <common.h>
 #include <protocol.h>
 
@@ -27,10 +27,10 @@ __AFL_FUZZ_INIT();
 
 #define CAPACITY 64
 
-static inline void buffer_init(KevueAllocator *ma, Buffer *buf, int capacity)
+static inline void buffer_init(KevueAllocator *ma, Buffer *buf, size_t capacity)
 {
     memset(buf, 0, sizeof(*buf));
-    buf->ptr = ma->malloc(capacity, kevue_alignof(u8), ma->ctx);
+    buf->ptr = ma->malloc(capacity, SP_ALIGNOF(u8), ma->ctx);
     memset(buf->ptr, 0, capacity);
 }
 

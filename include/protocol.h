@@ -39,7 +39,6 @@
 
 #include <stdbool.h>
 
-#include <buffer.h>
 #include <common.h>
 
 #define KEVUE_MAGIC_BYTE          "\x22"

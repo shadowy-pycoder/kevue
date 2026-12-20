@@ -114,7 +114,7 @@ SP_BUFFER_DEF sp_u64 sp_buffer_writef(SP_Buffer *buf, const char *fmt, ...) SP_P
  *
  * @return The byte read or EOF if no data is available.
  */
-SP_BUFFER_DEF int sp_buffer_read_byte(SP_Buffer *buf);
+SP_BUFFER_DEF char sp_buffer_read_byte(SP_Buffer *buf);
 
 /**
  * @brief Advances the read position by one byte.
@@ -130,7 +130,7 @@ SP_BUFFER_DEF void sp_buffer_read_advance(SP_Buffer *buf);
  *
  * @return The next byte or EOF if no data is available.
  */
-SP_BUFFER_DEF int sp_buffer_peek_byte(SP_Buffer *buf);
+SP_BUFFER_DEF char sp_buffer_peek_byte(SP_Buffer *buf);
 
 /**
  * @brief Reads bytes from the buffer until a delimiter is encountered.
@@ -185,9 +185,82 @@ SP_BUFFER_DEF void sp_buffer_move_unread_bytes(SP_Buffer *buf);
  */
 SP_BUFFER_DEF void sp_buffer_print_hex(SP_Buffer *buf);
 
+/**
+ * @brief Finds the first occurrence of a needle in a buffer.
+ *
+ * An empty needle matches at index 0.
+ *
+ * @param buf          Target buffer.
+ * @param needle       Data to look for.
+ * @param needle_size  Data size in bytes.
+ *
+ * @return Byte offset of the first match, or -1 if not found.
+ */
+SP_BUFFER_DEF sp_i64 sp_buffer_index(SP_Buffer *buf, const void *needle, sp_u64 needle_size);
+
+/**
+ * @brief Finds the first occurrence of a needle in a buffer.
+ *
+ * An empty needle matches at index 0.
+ *
+ * @param buf          Target buffer.
+ * @param offset       Byte offset to start from.
+ * @param needle       Data to look for.
+ * @param needle_size  Data size in bytes.
+ *
+ * @return Byte offset of the first match, or -1 if not found.
+ */
+SP_BUFFER_DEF sp_i64 sp_buffer_index_from_offset(SP_Buffer *buf, sp_u64 offset, const void *needle, sp_u64 needle_size);
+
+/**
+ * @brief Finds the last occurrence of a needle in a buffer.
+ *
+ * Overlapping matches are considered. An empty needle matches at the
+ * size of buffer.
+ *
+ * @param buf          Target buffer.
+ * @param needle       Data to look for.
+ * @param needle_size  Data size in bytes.
+ *
+ * @return Byte offset of the last match, or -1 if not found.
+ */
+SP_BUFFER_DEF sp_i64 sp_buffer_last_index(SP_Buffer *buf, const void *needle, sp_u64 needle_size);
+
+/**
+ * @brief Checks whether a buffer contains a needle.
+ *
+ * Equivalent to sp_buffer_index(buf, needle, needle_size) >= 0.
+ *
+ * @param buf          Target buffer.
+ * @param needle       Data to look for.
+ * @param needle_size  Data size in bytes.
+ *
+ * @return true if needle occurs in buffer, false otherwise.
+ */
+SP_BUFFER_DEF bool sp_buffer_contains(SP_Buffer *buf, const void *needle, sp_u64 needle_size);
+
+/**
+ * @brief Finds the first occurrence of a byte in a buffer.
+ *
+ * @param buf Target buffer.
+ * @param b   Byte to look for.
+ *
+ * @return Byte offset of the first match, or -1 if not found.
+ */
+SP_BUFFER_DEF sp_i64 sp_buffer_byte_index(SP_Buffer *buf, sp_u8 b);
+
+/**
+ * @brief Checks whether a buffer contains a byte.
+ *
+ * @param buf Target buffer.
+ * @param b   Byte to look for.
+ *
+ * @return true if b occurs in buffer, false otherwise.
+ */
+SP_BUFFER_DEF bool sp_buffer_contains_byte(SP_Buffer *buf, sp_u8 b);
+
 #endif // SP_BUFFER_H_
 
-// #define SP_BUFFER_IMPLEMENTATION
 #ifdef SP_BUFFER_IMPLEMENTATION
 #ifndef SP_BUFFER_IMPLEMENTATION_GUARD_
 #define SP_BUFFER_IMPLEMENTATION_GUARD_
@@ -293,10 +366,10 @@ SP_BUFFER_DEF sp_u64 sp_buffer_writef(SP_Buffer *buf, const char *fmt, ...)
     return len;
 }
 
-SP_BUFFER_DEF int sp_buffer_read_byte(SP_Buffer *buf)
+SP_BUFFER_DEF char sp_buffer_read_byte(SP_Buffer *buf)
 {
     if (sp_buffer_at_eof(buf)) return EOF;
-    return buf->ptr[buf->offset++];
+    return (char)buf->ptr[buf->offset++];
 }
 
 SP_BUFFER_DEF void sp_buffer_read_advance(SP_Buffer *buf)
@@ -305,10 +378,10 @@ SP_BUFFER_DEF void sp_buffer_read_advance(SP_Buffer *buf)
     buf->offset++;
 }
 
-SP_BUFFER_DEF int sp_buffer_peek_byte(SP_Buffer *buf)
+SP_BUFFER_DEF char sp_buffer_peek_byte(SP_Buffer *buf)
 {
     if (sp_buffer_at_eof(buf)) return EOF;
-    return buf->ptr[buf->offset];
+    return (char)buf->ptr[buf->offset];
 }
 
 SP_BUFFER_DEF void sp_buffer_read_until(SP_Buffer *buf, SP_Buffer *out, char until)
@@ -364,6 +437,82 @@ SP_BUFFER_DEF void sp_buffer_print_hex(SP_Buffer *buf)
     printf("\n");
 }
 
+SP_BUFFER_DEF sp_i64 sp_buffer_index(SP_Buffer *buf, const void *needle, sp_u64 needle_size)
+{
+    if (buf == NULL || buf->ptr == NULL || needle == NULL) return -1;
+    if (needle_size == 0) return 0;
+    if (needle_size > buf->size) return -1;
+    sp_u8 *cur = buf->ptr;
+    sp_u8 *sv_end = buf->ptr + buf->size;
+    sp_u8  needle_start = *(sp_u8 *)needle;
+    while (true) {
+        cur = (sp_u8 *)memchr(cur, needle_start, (size_t)(sv_end - cur));
+        if (cur == NULL || (sp_u64)(sv_end - cur) < needle_size) return -1;
+        if (needle_size == 1 || (memcmp(cur, needle, needle_size)) == 0) {
+            return (sp_i64)(cur - buf->ptr);
+        }
+        cur++;
+    }
+    return -1;
+}
+
+SP_BUFFER_DEF sp_i64 sp_buffer_index_from_offset(SP_Buffer *buf, sp_u64 offset, const void *needle, sp_u64 needle_size)
+{
+    if (buf == NULL || buf->ptr == NULL || needle == NULL) return -1;
+    if (offset > buf->size || buf->size - offset < needle_size) return -1;
+    if (needle_size == 0) return (sp_i64)offset;
+    sp_u8 *cur = buf->ptr + offset;
+    sp_u8 *sv_end = buf->ptr + buf->size;
+    sp_u8  needle_start = *(sp_u8 *)needle;
+    while (true) {
+        cur = (sp_u8 *)memchr(cur, needle_start, (size_t)(sv_end - cur));
+        if (cur == NULL || (sp_u64)(sv_end - cur) < needle_size) return -1;
+        if (needle_size == 1 || (memcmp(cur, needle, needle_size)) == 0) {
+            return (sp_i64)(cur - buf->ptr);
+        }
+        cur++;
+    }
+    return -1;
+}
+
+SP_BUFFER_DEF sp_i64 sp_buffer_last_index(SP_Buffer *buf, const void *needle, sp_u64 needle_size)
+{
+    if (buf == NULL || buf->ptr == NULL || needle == NULL) return -1;
+    if (needle_size == 0) return (sp_i64)buf->size;
+    if (needle_size > buf->size) return -1;
+    sp_i64 last_index = -1;
+    sp_u8 *cur = buf->ptr;
+    sp_u8 *sv_end = buf->ptr + buf->size;
+    sp_u8  needle_start = *(sp_u8 *)needle;
+    while (true) {
+        cur = (sp_u8 *)memchr(cur, needle_start, (size_t)(sv_end - cur));
+        if (cur == NULL || (sp_u64)(sv_end - cur) < needle_size) return last_index;
+        if (needle_size == 1 || (memcmp(cur, needle, needle_size)) == 0) {
+            last_index = (sp_i64)(cur - buf->ptr);
+        }
+        cur++;
+    }
+    return last_index;
+}
+
+SP_BUFFER_DEF bool sp_buffer_contains(SP_Buffer *buf, const void *needle, sp_u64 needle_size)
+{
+    return sp_buffer_index(buf, needle, needle_size) >= 0;
+}
+
+SP_BUFFER_DEF sp_i64 sp_buffer_byte_index(SP_Buffer *buf, sp_u8 b)
+{
+    if (buf == NULL || buf->ptr == NULL || buf->size == 0) return -1;
+    sp_u8 *cur = (sp_u8 *)memchr(buf->ptr, b, buf->size);
+    if (cur == NULL) return -1;
+    return (sp_i64)(cur - buf->ptr);
+}
+
+SP_BUFFER_DEF bool sp_buffer_contains_byte(SP_Buffer *buf, sp_u8 b)
+{
+    return sp_buffer_byte_index(buf, b) >= 0;
+}
+
 #endif // SP_BUFFER_IMPLEMENTATION_GUARD_
 #endif // SP_BUFFER_IMPLEMENTATION
 
@@ -386,5 +535,11 @@ SP_BUFFER_DEF void sp_buffer_print_hex(SP_Buffer *buf)
 #define buffer_reset             sp_buffer_reset
 #define buffer_move_unread_bytes sp_buffer_move_unread_bytes
 #define buffer_print_hex         sp_buffer_print_hex
+#define buffer_index             sp_buffer_index
+#define buffer_index_from_offset sp_buffer_index_from_offset
+#define buffer_last_index        sp_buffer_last_index
+#define buffer_contains          sp_buffer_contains
+#define buffer_byte_index        sp_buffer_byte_index
+#define buffer_contains_byte     sp_buffer_contains_byte
 #endif // SP_BUFFER_NOSTRIP_PREFIX
 #endif // SP_BUFFER_STRIP_PREFIX_GUARD_
